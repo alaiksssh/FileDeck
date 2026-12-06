@@ -1,0 +1,761 @@
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, protocol, shell, clipboard, screen } = require('electron');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Log } = require('./log');
+const { Store } = require('./store');
+const { Library } = require('./library');
+const { Derived, playMode } = require('./derived');
+const { Folders } = require('./folders');
+const { createHandler } = require('./protocol');
+const { Compressor } = require('./compressor');
+const { killAll } = require('./ffmpeg');
+const { Organizer, editMoments } = require('./organizer');
+const { Versions } = require('./versions');
+const { MusicFiles } = require('./musicFiles');
+const { setMusicDir } = require('./exporter');
+const { importFiles, mainRoot } = require('./importer');
+const { Welcome } = require('./welcome');
+const { dataFolder } = require('./dataFolder');
+const { Privacy } = require('./privacy');
+const { Remote } = require('./remote');
+const { windowState, placeWindow, pipBounds, PIP_MIN_WIDTH } = require('./windowState');
+const { Updater, startBlocked } = require('./updater');
+const i18n = require('./i18n');
+const { LANGUAGES } = require('../shared/i18n.mjs');
+
+const { t } = i18n;
+
+// MEDIADECK_DATA and MEDIADECK_VIDEOS isolate a test run from the real library. Without it, the data
+// folder of MediaShelf (the name up to 1.2.0) is renamed before anything opens it.
+const dataMove = process.env.MEDIADECK_DATA ? null : dataFolder(app.getPath('appData'));
+app.setPath('userData', process.env.MEDIADECK_DATA || dataMove.dir);
+// The id keeps the old name on purpose: the installer finds the MediaShelf install by it, removes it
+// and renames its shortcuts, and Windows keeps the app's taskbar and notification settings.
+app.setAppUserModelId('local.mediashelf.app');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'shelf', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+]);
+
+const TRASH_RETRIES = 12;
+const TRASH_RETRY_DELAY = 500;
+const ICON = path.join(__dirname, '../ui/icon.png');
+const BACKUP_DAYS = 14;
+
+let win;
+let log;
+let settings;
+let meta;
+let index;
+let library;
+let derived;
+let organizer;
+let compressor;
+let folders;
+let welcome;
+let privacy;
+let remote; // Access from a phone (remote.js).
+let updater; // Updates of MediaDeck itself (updater.js).
+let versions;
+let music;
+let freeDisks = []; // For the status bar: refreshFreeSpace().
+let scanned = false;
+let shortcutsWindow = null;
+let pipWindow = null;
+let pipRatio = 16 / 9; // Of the file in the small window: its size is kept as if it were wide.
+let job = null;
+let maximizedBefore = false;
+const converting = new Map(); // Id of a video -> the AbortController of its copy for the player.
+
+// The bar of the window takes the colours of the background. Keep in sync with shared/themes.mjs.
+const THEME_BARS = { grey: ['#161618', '#9A9AA3'], oled: ['#000000', '#8A8A8F'], light: ['#EEF0F3', '#5C6370'] };
+const ACCENT_IDS = new Set(['cyan', 'blue', 'violet', 'pink', 'red', 'orange', 'green', 'yellow']);
+const themeBar = () => THEME_BARS[settings?.data.theme] || THEME_BARS.grey;
+
+/** The new colours on the bars of the open windows. */
+function paintBars() {
+  const [color, symbolColor] = themeBar();
+  for (const window of [win, shortcutsWindow]) {
+    if (!window || window.isDestroyed()) continue;
+    window.setBackgroundColor(color);
+    window.setTitleBarOverlay({ color, symbolColor, height: window === win ? 51 : 46 });
+  }
+}
+
+const send = (channel, ...data) => {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, ...data);
+};
+
+function setTaskbarProgress(value) {
+  if (win && !win.isDestroyed()) win.setProgressBar(value);
+}
+
+/** What a page gets. `unlocked` is that of the viewer: the window, or a phone with its own lock. */
+function state(unlocked = privacy.unlocked) {
+  // Locked files and folders are left out here, before anything reaches the page.
+  const view = privacy.view(library.list(), library.tree(), unlocked);
+  return {
+    version: app.getVersion(),
+    scanned,
+    // `play` says whether the player reads a video as it is, or needs a copy first (derived.js).
+    clips: view.clips.map((clip) => (clip.kind === 'video' && !clip.busy && !clip.broken ? { ...clip, play: playMode(clip) } : clip)),
+    folders: settings.data.folders.map((dir) => ({ path: dir, online: fs.existsSync(dir) })),
+    tree: view.tree,
+    privacy: view.privacy,
+    theme: settings.data.theme || 'grey',
+    accent: settings.data.accent || 'cyan',
+    categories: organizer.categories(),
+    categoryLooks: organizer.categoryLooks(),
+    tagColors: organizer.tagColors(),
+    tags: organizer.createdTags(),
+    welcome: welcome.needed,
+    disks: freeDisks,
+    remote: remote?.view() ?? null,
+    update: updater?.status() || null, // A newer version, being downloaded or waiting to be installed.
+    updateNotes: updater?.status() ? updater.notes : null,
+  };
+}
+
+function publish() {
+  send('changed', state());
+  remote?.changed();
+}
+
+const trusted = (event) => event.senderFrame?.url.startsWith('shelf://app/');
+
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    if (!trusted(event)) return { error: t('main.denied') };
+    try {
+      return { value: await fn(...args) };
+    } catch (error) {
+      return { error: error.message || String(error) };
+    }
+  });
+}
+
+/** A file that was just opened may still be being read, and Windows then refuses to bin it. */
+async function trashWhenFree(file) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await shell.trashItem(file); // Recycle Bin, never a permanent delete.
+      return;
+    } catch (error) {
+      if (attempt === TRASH_RETRIES || !fs.existsSync(file)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, TRASH_RETRY_DELAY));
+    }
+  }
+}
+
+async function pickFolder(title) {
+  const result = await dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] });
+  return result.canceled ? null : result.filePaths[0];
+}
+
+/** One long task at a time (copy of dropped files, compression). `label` names it in the status bar. */
+async function runJob(task, label = '') {
+  if (job) throw new Error(t('main.busy'));
+  job = new AbortController();
+  send('job', { label });
+  const { signal } = job;
+  const onProgress = (value, phase) => {
+    send('progress', value, phase);
+    setTaskbarProgress(value);
+  };
+  try {
+    return await task({ signal, onProgress });
+  } catch (error) {
+    if (signal.aborted) return { canceled: true };
+    throw error;
+  } finally {
+    job = null;
+    send('job', null);
+    refreshFreeSpace().catch((error) => console.error('Cannot read the free space:', error.message));
+    setTaskbarProgress(-1);
+  }
+}
+
+/** Free and total space of the disks that hold the library. A disconnected drive is left out. */
+async function diskSpace() {
+  const roots = [...new Set(settings.data.folders.map((dir) => path.parse(path.resolve(dir)).root.toUpperCase()))];
+  const disks = [];
+  for (const root of roots) {
+    try {
+      const { bavail, blocks, bsize } = await fs.promises.statfs(root);
+      disks.push({ root, free: bavail * bsize, total: blocks * bsize });
+    } catch {
+      // Disconnected drive.
+    }
+  }
+  return disks;
+}
+
+/**
+ * The free space shown in the status bar, read again every minute and after each job. Rounded to a
+ * tenth of a GB, so that a file being written does not send the whole state again every minute.
+ */
+async function refreshFreeSpace() {
+  const disks = (await diskSpace()).map(({ root, free, total }) => ({
+    root, free: Math.round(free / 1e8) * 1e8, low: free < Math.max(10e9, total * 0.05),
+  }));
+  if (JSON.stringify(disks) === JSON.stringify(freeDisks)) return;
+  freeDisks = disks;
+  publish();
+}
+
+/** One video after the other. Each one is done or kept as it was; a failure does not stop the others. */
+function compress(ids) {
+  return runJob(async ({ signal, onProgress }) => {
+    const done = [];
+    const skipped = [];
+    for (const [i, id] of ids.entries()) {
+      if (signal.aborted) break;
+      let clip;
+      try {
+        clip = library.get(id);
+      } catch {
+        continue; // Deleted meanwhile.
+      }
+      const name = meta.data[clip.key]?.title || clip.name;
+      const step = (value, phase) => onProgress((i + value) / ids.length, phase);
+      step(0);
+      try {
+        const result = await compressor.compress(clip, { signal, onProgress: step });
+        if (result.skipped) skipped.push({ name, reason: result.skipped });
+        else done.push({ name, ...result });
+      } catch (error) {
+        if (signal.aborted) break;
+        skipped.push({ name, reason: error.message });
+      }
+    }
+    return { done, skipped, canceled: signal.aborted };
+  }, t('status.compress'));
+}
+
+/**
+ * A copy of a video that the player can read. Made once, while the viewer waits with its own bar;
+ * it does not hold the job of the status bar, so it never blocks a compression.
+ */
+async function playable(id, force = false, onProgress = (share) => send('playProgress', id, share)) {
+  const clip = library.get(id);
+  if (clip.kind !== 'video' || clip.broken || !clip.key) throw new Error(t('viewer.cannotPlay'));
+  converting.get(id)?.abort();
+  const controller = new AbortController();
+  converting.set(id, controller);
+  try {
+    await derived.playable(clip, {
+      force,
+      signal: controller.signal,
+      onProgress,
+    });
+    return true;
+  } finally {
+    if (converting.get(id) === controller) converting.delete(id);
+  }
+}
+
+/** To the Recycle Bin, never a permanent delete. Returns the names of the files that stayed. */
+async function trashFiles(ids) {
+  const failed = [];
+  for (const id of ids) {
+    const clip = library.get(id);
+    try {
+      if (clip.busy) throw new Error('Still being written');
+      converting.get(clip.id)?.abort();
+      await trashWhenFree(clip.path);
+      library.forget(clip.id); // `id` may be the one it had before a move.
+    } catch {
+      failed.push(clip.name);
+    }
+  }
+  library.schedule(500);
+  return failed;
+}
+
+/** Files dragged onto a folder of the left column, or onto the page of a folder. */
+async function moveFiles(ids, dir) {
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) throw new Error(t('clip.notFound'));
+  return folders.moveFiles(ids, dir);
+}
+
+function registerIpc() {
+  handle('state', state);
+  handle('rescan', () => library.scan());
+  handle('update', (ids, patch) => {
+    if (typeof patch?.locked === 'boolean') privacy.mayLock(patch.locked);
+    library.update(ids, patch);
+  });
+  // The PIN, and hidden or locked folders. Each change is sent to the page at once.
+  const privately = (fn) => async (...args) => {
+    const value = await fn(...args);
+    publish();
+    return value;
+  };
+  handle('setPin', privately((next, current) => privacy.setPin(next, current)));
+  handle('removePin', privately((current) => privacy.removePin(current)));
+  handle('unlock', privately((pin) => privacy.unlock(pin)));
+  handle('lock', privately(() => {
+    privacy.lock();
+    remote.lockAll();
+    // A locked file may be playing in the small window.
+    pipWindow?.close();
+  }));
+  handle('setFolderPrivacy', privately((dir, change) => {
+    if (!library.knows(dir)) throw new Error(t('main.denied'));
+    privacy.setFolder(dir, change || {});
+  }));
+  handle('rename', (id, name) => library.rename(id, name));
+  handle('reveal', (id) => shell.showItemInFolder(library.get(id).path));
+  // A folder of the library, or the main one when `dir` is null.
+  handle('revealFolder', async (dir = null) => {
+    const target = dir === null ? mainRoot(library.list(), settings.data) : dir;
+    if (!target || !library.knows(target)) throw new Error(t('import.noFolder'));
+    const problem = await shell.openPath(target);
+    if (problem) throw new Error(problem);
+  });
+  // Files dropped from the Explorer: copied into `dir` with the details of where they fell.
+  handle('importFiles', (paths, dir, patch) => {
+    if (!Array.isArray(paths) || !paths.every((file) => typeof file === 'string' && path.isAbsolute(file))) {
+      throw new Error(t('import.noMedia'));
+    }
+    return runJob(({ signal, onProgress }) => importFiles(paths, {
+      library, settings, dir: typeof dir === 'string' ? dir : null, patch, signal, onProgress,
+    }), t('status.import'));
+  });
+  handle('copyPath', (id) => clipboard.writeText(library.get(id).path));
+  handle('cancelJob', () => job?.abort());
+  handle('downloadUpdate', () => updater?.download() || false);
+  handle('installUpdate', (want = true) => {
+    if (want && job) throw new Error(t('main.busy'));
+    return updater?.install(want) || false;
+  });
+
+  handle('trash', trashFiles);
+
+  handle('moveFiles', moveFiles);
+  handle('createFolder', (parent, name) => folders.create(parent, name));
+  handle('renameFolder', (dir, name) => folders.rename(dir, name));
+  handle('moveFolder', (dir, parent) => folders.move(dir, parent));
+  handle('trashFolder', (dir) => folders.trash(dir));
+
+  handle('addCategory', (name) => organizer.addCategory(name));
+  handle('renameCategory', (from, to) => organizer.renameCategory(from, to));
+  handle('removeCategory', (name) => organizer.removeCategory(name));
+  handle('setCategoryLook', (name, change) => organizer.setCategoryLook(name, change));
+  handle('orderCategories', (names) => organizer.orderCategories(names));
+  handle('setTagColor', (tag, color) => organizer.setTagColor(tag, color));
+  handle('addTag', (name) => organizer.addTag(name));
+  handle('renameTag', (from, to) => organizer.renameTag(from, to));
+  handle('removeTag', (name) => organizer.removeTag(name));
+
+  handle('playable', (id, force) => playable(id, force));
+  handle('cancelPlayable', (id) => converting.get(id)?.abort());
+
+  handle('setTheme', (id) => {
+    if (!Object.hasOwn(THEME_BARS, id)) throw new Error(t('main.unknownTheme'));
+    settings.data.theme = id;
+    settings.save();
+    paintBars();
+    publish();
+  });
+  handle('setAccent', (id) => {
+    if (!ACCENT_IDS.has(id)) throw new Error(t('main.unknownTheme'));
+    settings.data.accent = id;
+    settings.save();
+    publish();
+  });
+  handle('setLanguage', (id) => {
+    if (!LANGUAGES.some((language) => language.id === id)) throw new Error(t('main.unknownLanguage'));
+    settings.data.language = id;
+    settings.save();
+    i18n.setLanguage(id);
+    // Every text of a page is built in its language, so the pages open again.
+    for (const [window, page] of [[win, 'index.html'], [shortcutsWindow, 'shortcuts.html']]) {
+      if (window && !window.isDestroyed()) window.loadURL(pageUrl(page));
+    }
+  });
+  handle('showShortcuts', () => openShortcuts());
+  handle('fullScreen', fullScreen);
+  handle('openPip', openPip);
+  handle('pipBack', ({ id, time }) => {
+    send('fromPip', { id, time });
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    pipWindow?.close();
+  });
+  handle('pipClose', () => pipWindow?.close());
+  handle('storage', async () => ({ disks: await diskSpace() }));
+  handle('compress', compress);
+
+  // The editor: the sound of each track, a light copy when the file cannot be played, hand-placed
+  // marks, music, and the two ways to save a montage.
+  handle('analysis', (id) => derived.analysis(library.get(id)));
+  handle('proxy', async (id) => {
+    await derived.proxy(library.get(id));
+  });
+  handle('moments', (id, change) => editMoments(library, meta, id, change || {}));
+  handle('addMusic', addMusic);
+  handle('overwrite', (id, request) => runJob((job) => versions.overwrite(library.get(id), request, job),
+    t('status.overwrite', { name: library.get(id).name })));
+  handle('saveCopy', (id, request) => runJob((job) => versions.saveCopy(library.get(id), request, job),
+    t('status.saveCopy', { name: library.get(id).name })));
+
+  // The list changes at once. Reading a big folder takes a while: its files come in when it is done.
+  const rescanFolders = () => {
+    settings.save();
+    publish();
+    library.start().catch((error) => console.error('Scan failed:', error));
+  };
+
+  handle('addFolder', async () => {
+    const dir = await pickFolder(t('settings.addFolderTitle'));
+    if (!dir) return 'canceled';
+    if (settings.data.folders.some((folder) => path.resolve(folder).toLowerCase() === path.resolve(dir).toLowerCase())) {
+      return 'known';
+    }
+    settings.data.folders.push(dir);
+    rescanFolders();
+    return 'added';
+  });
+
+  // Only a root: its files stay on the disk, the library no longer shows them.
+  handle('removeFolder', async (dir) => {
+    settings.data.folders = settings.data.folders.filter((folder) => folder !== dir);
+    rescanFolders();
+  });
+
+  // Access from a phone: on or off, a new pairing code, a phone that may no longer come in.
+  handle('setRemote', (on) => remote.setOn(Boolean(on)));
+  handle('newRemoteCode', () => {
+    remote.newCode();
+    publish();
+  });
+  handle('forgetRemote', (id) => remote.forget(String(id)));
+
+  handle('welcomeDone', () => {
+    welcome.done(t('welcome.fileText'));
+    send('changed', state());
+  });
+
+  // Native drag and drop, to drop files into another program or the Explorer.
+  ipcMain.on('drag', (event, ids) => {
+    if (!trusted(event)) return;
+    try {
+      const clips = ids.map((id) => library.get(id));
+      const { name } = derived.thumbOf(clips[0], library.thumbOf(clips[0]));
+      let icon = nativeImage.createFromPath(path.join(derived.dir, name));
+      if (icon.isEmpty()) icon = nativeImage.createFromPath(ICON);
+      event.sender.startDrag({ file: clips[0].path, files: clips.map((c) => c.path), icon: icon.resize({ width: 128 }) });
+    } catch (error) {
+      console.error('Drag failed:', error.message);
+    }
+  });
+}
+
+/** Audio files for the music lane of the editor, copied into the app data. */
+async function addMusic() {
+  const { MUSIC_EXTENSIONS } = await import('../shared/music.mjs');
+  const result = await dialog.showOpenDialog(win, {
+    title: t('music.pick'),
+    defaultPath: app.getPath('music'),
+    filters: [{ name: t('music.files'), extensions: MUSIC_EXTENSIONS }],
+    properties: ['openFile', 'multiSelections'],
+  });
+  if (result.canceled) return [];
+  const added = [];
+  for (const file of result.filePaths.slice(0, 8)) added.push(await music.add(file));
+  return added;
+}
+
+/** The pages build their texts once, in the language and theme given in their address. */
+function pageUrl(page) {
+  const theme = encodeURIComponent(settings.data.theme || 'grey');
+  const accent = encodeURIComponent(settings.data.accent || 'cyan');
+  return `shelf://app/ui/${page}?lang=${i18n.language()}&theme=${theme}&accent=${accent}`;
+}
+
+/** Shortcuts in a window of their own, which can stay open next to the app. */
+function openShortcuts() {
+  if (shortcutsWindow && !shortcutsWindow.isDestroyed()) {
+    if (shortcutsWindow.isMinimized()) shortcutsWindow.restore();
+    shortcutsWindow.focus();
+    return;
+  }
+  const [color, symbolColor] = themeBar();
+  shortcutsWindow = new BrowserWindow({
+    title: t('shortcuts.window'),
+    width: 560,
+    height: 760,
+    minWidth: 420,
+    minHeight: 360,
+    backgroundColor: color,
+    icon: ICON,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color, symbolColor, height: 46 },
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  shortcutsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  shortcutsWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  shortcutsWindow.on('closed', () => { shortcutsWindow = null; });
+  shortcutsWindow.loadURL(pageUrl('shortcuts.html'));
+}
+
+/**
+ * A file in a small window over every other program, so that it plays on while the user does
+ * something else. Only one: a second file replaces the first. Its place and width are kept.
+ */
+function openPip({ id, kind, src, title, time, paused, width, height }) {
+  // The page plays what it is given: only the app's own addresses of a file.
+  if (!/^\/(media|play)\/[\w-]+(\?[\w.-]*)?$/.test(String(src))) throw new Error(t('main.denied'));
+  const ratio = width > 0 && height > 0 ? width / height : 16 / 9;
+  const home = screen.getDisplayMatching(win.getBounds()).workArea;
+  const areas = screen.getAllDisplays().map((display) => display.workArea);
+  const bounds = pipBounds(settings.data.pip, areas, home, ratio);
+  pipRatio = ratio;
+  if (!pipWindow || pipWindow.isDestroyed()) {
+    pipWindow = new BrowserWindow({
+      ...bounds,
+      title: String(title || 'MediaDeck'),
+      frame: false,
+      resizable: true,
+      maximizable: false,
+      fullscreenable: false,
+      minWidth: PIP_MIN_WIDTH,
+      minHeight: 124,
+      alwaysOnTop: true,
+      backgroundColor: '#000000',
+      icon: ICON,
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        autoplayPolicy: 'no-user-gesture-required',
+      },
+    });
+    // Above full-screen programs too, as players' small windows are. Not the "floating" level: on
+    // Windows, Electron places such windows just behind the taskbar, which now and then takes their
+    // place over the others away (seen in the checks: about one opening in two).
+    pipWindow.setAlwaysOnTop(true, 'screen-saver');
+    pipWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    pipWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+    pipWindow.webContents.on('console-message', ({ level, message, sourceId, lineNumber }) => {
+      if (level === 'error') log.write('PAGE', message, `(pip ${String(sourceId).split('/').pop()}:${lineNumber})`);
+    });
+    pipWindow.on('close', () => {
+      const { x, y, width } = pipWindow.getBounds();
+      settings.data.pip = { x, y, width: Math.round(pipRatio < 1 ? width / pipRatio : width) };
+      settings.save();
+    });
+    pipWindow.on('closed', () => { pipWindow = null; });
+  } else {
+    pipWindow.setBounds(bounds);
+    pipWindow.setTitle(String(title || 'MediaDeck'));
+  }
+  pipWindow.setAspectRatio(ratio);
+  const query = new URLSearchParams({
+    id: String(id), kind: kind === 'image' ? 'image' : 'video', src: String(src), title: String(title || ''),
+    time: String(Number(time) || 0), paused: paused ? '1' : '',
+  });
+  pipWindow.loadURL(`${pageUrl('pip.html')}&${query}`);
+  pipWindow.showInactive();
+}
+
+/** The window covers the screen only while the viewer shows a file. Only files go full screen. */
+function fullScreen(on) {
+  // Kept before the window covers the screen, where it is no longer maximized.
+  if (on && !win.isFullScreen()) maximizedBefore = win.isMaximized();
+  if (Boolean(on) !== win.isFullScreen()) win.setFullScreen(Boolean(on));
+  return win.isFullScreen();
+}
+
+function createWindow() {
+  const [barColor, barSymbols] = themeBar();
+  const primary = screen.getPrimaryDisplay();
+  const areas = [primary, ...screen.getAllDisplays().filter((display) => display.id !== primary.id)].map((display) => display.workArea);
+  const kept = settings.data.window;
+  const place = placeWindow(kept, areas, { width: 980, height: 640 });
+  win = new BrowserWindow({
+    title: 'MediaDeck',
+    width: 1440,
+    height: 900,
+    ...place,
+    minWidth: 980,
+    minHeight: 640,
+    show: false,
+    backgroundColor: barColor,
+    icon: ICON,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: barColor, symbolColor: barSymbols, height: 51 },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      autoplayPolicy: 'no-user-gesture-required',
+    },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  // Uncaught errors of the page arrive here as console errors.
+  win.webContents.on('console-message', ({ level, message, sourceId, lineNumber }) => {
+    if (level === 'error') log.write('PAGE', message, `(${String(sourceId).split('/').pop()}:${lineNumber})`);
+  });
+  win.on('unresponsive', () => log.write('WARN', 'The window stopped responding.'));
+  win.on('responsive', () => log.write('INFO', 'The window responds again.'));
+  win.once('ready-to-show', () => {
+    if (place && kept.maximized) win.maximize();
+    win.show();
+  });
+  // Kept on close, before the window is gone; the settings are written when the app quits.
+  win.on('close', () => {
+    settings.data.window = windowState(win, { maximizedBefore });
+    settings.save();
+  });
+  win.on('closed', () => {
+    shortcutsWindow?.close();
+    pipWindow?.close();
+  });
+  win.loadURL(pageUrl('index.html'));
+}
+
+// While the installer of an update runs, this would be the old version, locking the files it
+// replaces before being closed by it: the app does not open at all, unless the installer opens it.
+if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged, argv: process.argv })) {
+  app.quit();
+} else {
+  // Only the first instance writes, so that two processes never share the file.
+  log = new Log(path.join(app.getPath('userData'), 'logs'));
+  log.captureConsole();
+  log.captureCrashes();
+  // A start that follows no "Quit" line means the previous run ended badly.
+  log.write('INFO', `Start: MediaDeck ${app.getVersion()}, Electron ${process.versions.electron}, Windows ${os.release()}`);
+  if (dataMove?.moved) log.write('INFO', `Data folder of MediaShelf moved to ${dataMove.dir}`);
+  if (dataMove?.error) log.write('WARN', `Data folder of MediaShelf not moved, used where it is: ${dataMove.error.message}`);
+  app.on('render-process-gone', (_, contents, { reason, exitCode }) => {
+    log.write('FATAL', `Page gone (${reason}, code ${exitCode}): ${contents.getURL().split('?')[0]}`);
+  });
+  app.on('child-process-gone', (_, { type, reason, exitCode, name }) => {
+    if (reason !== 'clean-exit') log.write('ERROR', `${name || type} process gone (${reason}, code ${exitCode})`);
+  });
+
+  app.on('second-instance', () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+
+  app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+    const data = app.getPath('userData');
+    fs.mkdirSync(data, { recursive: true });
+
+    // Settings and file details are the user's own work, so they keep two weeks of daily copies.
+    // The index can be read again from the files.
+    settings = new Store(path.join(data, 'settings.json'), {}, { backups: BACKUP_DAYS });
+    i18n.setLanguage(settings.data.language); // English unless another language was chosen.
+    if (!Array.isArray(settings.data.folders)) settings.data.folders = [process.env.MEDIADECK_VIDEOS || app.getPath('videos')];
+    welcome = new Welcome(data);
+    // Files that come from now on are new until opened; those already there are not.
+    if (!Number.isFinite(settings.data.newSince)) settings.data.newSince = Date.now();
+    settings.save();
+    meta = new Store(path.join(data, 'media.json'), {}, { backups: BACKUP_DAYS });
+    index = new Store(path.join(data, 'index.json'));
+
+    library = new Library({ settings, meta, index, trashItem: trashWhenFree });
+    derived = new Derived(path.join(data, 'derived'), {
+      // Windows reads the rotation of photos, which ffmpeg leaves aside.
+      imageThumb: async (file, out, width) => {
+        const image = await nativeImage.createThumbnailFromPath(file, { width, height: width });
+        if (image.isEmpty()) throw new Error('No thumbnail');
+        await fs.promises.writeFile(out, image.toJPEG(85));
+      },
+    });
+    compressor = new Compressor({ library, trashItem: trashWhenFree });
+    organizer = new Organizer({ library, settings });
+    privacy = new Privacy({ settings, meta, t });
+    versions = new Versions({ library, trashItem: trashWhenFree });
+    music = new MusicFiles(path.join(data, 'music'));
+    setMusicDir(music.dir);
+    // Music no montage uses any more goes after a day.
+    music.prune(new Set(Object.values(meta.data).flatMap((saved) => (Array.isArray(saved?.edit?.music) ? saved.edit.music : [])
+      .map((item) => item?.file)))).catch((error) => console.error('Cannot prune music files:', error.message));
+    // Every move is written down, so that a file can be found again whatever happens. A hidden or
+    // locked folder that is renamed or moved stays so (privacy.moved returns nothing).
+    const journal = path.join(data, 'moves.log');
+    folders = new Folders({
+      library,
+      settings,
+      trashItem: trashWhenFree,
+      journal: (from, to) => privacy.moved(from, to) || fs.promises.appendFile(journal,`${new Date().toISOString()}\t${from}\t${to}\n`)
+        .catch((error) => console.error('Cannot write the moves log:', error.message)),
+    });
+    derived.prune();
+    // At most every 5 s: a scan changes the library many times in a row.
+    let spaceRead = 0;
+    const freeSpace = () => {
+      if (Date.now() - spaceRead < 5e3) return;
+      spaceRead = Date.now();
+      refreshFreeSpace().catch((error) => console.error('Cannot read the free space:', error.message));
+    };
+    freeSpace();
+    setInterval(freeSpace, 60e3).unref();
+    library.on('change', freeSpace);
+    library.on('change', () => {
+      scanned = true;
+      publish();
+    });
+
+    protocol.handle('shelf', createHandler({ library, derived, privacy, music }));
+    // A phone does what the window does, through the same functions; remote.js checks what it may.
+    remote = new Remote({
+      settings,
+      library,
+      derived,
+      privacy,
+      state,
+      language: () => i18n.language(),
+      t,
+      onChange: () => send('changed', state()),
+      actions: {
+        update: (ids, patch) => library.update(ids, patch),
+        rename: (id, name) => library.rename(id, name),
+        trash: trashFiles,
+        moveFiles,
+        createFolder: (parent, name) => folders.create(parent, name),
+        renameFolder: (dir, name) => folders.rename(dir, name),
+        addCategory: (name) => organizer.addCategory(name),
+        renameCategory: (from, to) => organizer.renameCategory(from, to),
+        removeCategory: (name) => organizer.removeCategory(name),
+        addTag: (name) => organizer.addTag(name),
+        renameTag: (from, to) => organizer.renameTag(from, to),
+        removeTag: (name) => organizer.removeTag(name),
+        changed: publish,
+        playable,
+        cancelPlayable: (id) => converting.get(id)?.abort(),
+      },
+    });
+    registerIpc();
+    createWindow();
+    updater = new Updater({
+      app,
+      onChange: () => publish(),
+      // Its own channel: the whole state would be sent at every percent.
+      onProgress: (share) => send('updateProgress', share),
+      busy: () => Boolean(job),
+    });
+    updater.start();
+    remote.start().then(publish, (error) => console.error('Phone access failed:', error.message));
+    library.start().catch((error) => console.error('Initial scan failed:', error));
+  });
+
+  app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', () => {
+    library?.stop();
+    remote?.stop();
+    killAll();
+    for (const store of [settings, meta, index]) store?.flush();
+    log.write('INFO', 'Quit');
+  });
+}

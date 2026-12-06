@@ -1,0 +1,80 @@
+/* The small window over every other program (pip.js): the file fills it, its controls show while the pointer is in it. */
+html, body { height: 100%; margin: 0; overflow: hidden; background: #000; }
+
+#pip { position: fixed; inset: 0; }
+
+.pip-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+}
+
+.pip-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.pip-top,
+.pip-controls {
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms;
+}
+
+/* The bar at the top always moves the window, even hidden: the pointer cannot hover there. */
+.pip-top { top: 0; padding: 4px 4px 22px 12px; background: linear-gradient(#000000b3, transparent); pointer-events: auto; }
+.pip-controls { bottom: 0; padding: 22px 10px 6px 4px; background: linear-gradient(transparent, #000000c4); }
+
+.pip-stage.awake .pip-top,
+.pip-stage.awake .pip-controls { opacity: 1; pointer-events: auto; }
+
+.pip-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pip-stage .btn.ghost { color: #fff; }
+.pip-stage .btn.ghost:hover:not(:disabled) { background: #ffffff26; }
+.pip-time { flex: none; font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.pip-controls .seek {
+  position: relative;
+  flex: 1;
+  height: 20px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.pip-controls .seek::before,
+.pip-controls .seek-fill {
+  content: '';
+  position: absolute;
+  top: 8px;
+  left: 0;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.pip-controls .seek::before { right: 0; background: #ffffff40; }
+.pip-controls .seek-fill { background: var(--accent); pointer-events: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pip-top, .pip-controls { transition: none; }
+}

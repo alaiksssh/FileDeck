@@ -1,0 +1,71 @@
+{
+  "name": "mediadeck",
+  "productName": "MediaDeck",
+  "version": "1.4.0",
+  "private": true,
+  "description": "Library of local videos and pictures, sorted by folders, categories and tags",
+  "author": "MediaDeck",
+  "license": "UNLICENSED",
+  "main": "src/main/main.js",
+  "devDependencies": {
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0",
+    "ffmpeg-ffprobe-static": "^6.1.2-rc.1",
+    "playwright-core": "^1.65.1"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.*",
+    "dist": "electron-builder --win nsis --publish never"
+  },
+  "build": {
+    "appId": "local.mediashelf.app",
+    "productName": "MediaDeck",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "node_modules/ffmpeg-ffprobe-static",
+        "to": "bin",
+        "filter": [
+          "ffmpeg.exe",
+          "ffprobe.exe",
+          "ffmpeg.exe.LICENSE"
+        ]
+      }
+    ],
+    "electronLanguages": [
+      "fr",
+      "en-US"
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "alaiksssh",
+        "repo": "MediaDeck",
+        "releaseType": "release"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "runAfterFinish": false,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "MediaDeck-Setup-${version}.exe",
+      "shortcutName": "MediaDeck"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  }
+}
