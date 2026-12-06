@@ -1,7 +1,7 @@
 {
   "name": "mediadeck",
   "productName": "MediaDeck",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Library of local videos and pictures, sorted by folders, categories and tags",
   "author": "MediaDeck",

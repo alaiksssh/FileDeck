@@ -16,7 +16,8 @@ export function setLanguage(id) {
 
 /** The colours of the PC's theme, and the bar of the phone's browser in the background colour. */
 export function applyTheme(theme, accent) {
-  const chosen = themeColors(theme, accent);
+  // "Auto" follows the phone, light or dark.
+  const chosen = themeColors(theme, accent, { dark: matchMedia('(prefers-color-scheme: dark)').matches });
   const root = document.documentElement;
   for (const [name, value] of Object.entries(chosen.colors)) root.style.setProperty(`--${name}`, value);
   root.style.colorScheme = chosen.scheme;

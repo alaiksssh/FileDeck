@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, protocol, shell, clipboard, screen } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, nativeTheme, protocol, shell, clipboard, screen } = require('electron');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -69,9 +69,17 @@ let maximizedBefore = false;
 const converting = new Map(); // Id of a video -> the AbortController of its copy for the player.
 
 // The bar of the window takes the colours of the background. Keep in sync with shared/themes.mjs.
-const THEME_BARS = { grey: ['#161618', '#9A9AA3'], oled: ['#000000', '#8A8A8F'], light: ['#EEF0F3', '#5C6370'] };
-const ACCENT_IDS = new Set(['cyan', 'blue', 'violet', 'pink', 'red', 'orange', 'green', 'yellow']);
-const themeBar = () => THEME_BARS[settings?.data.theme] || THEME_BARS.grey;
+// "Auto" has the bar of Grey or Light, as Windows is dark or light.
+const THEME_BARS = {
+  grey: ['#161618', '#9A9AA3'], oled: ['#000000', '#8A8A8F'], ocean: ['#0A1628', '#7E93B0'],
+  pastel: ['#15161E', '#9CA0B5'], mono: ['#0D0D0F', '#8B8B93'], light: ['#EEF0F3', '#5C6370'],
+};
+const THEME_IDS = new Set(['auto', ...Object.keys(THEME_BARS)]);
+const ACCENT_IDS = new Set(['cyan', 'blue', 'violet', 'pink', 'red', 'orange', 'green', 'yellow', 'white']);
+const themeBar = () => {
+  const theme = settings?.data.theme === 'auto' ? (nativeTheme.shouldUseDarkColors ? 'grey' : 'light') : settings?.data.theme;
+  return THEME_BARS[theme] || THEME_BARS.grey;
+};
 
 /** The new colours on the bars of the open windows. */
 function paintBars() {
@@ -353,7 +361,7 @@ function registerIpc() {
   handle('cancelPlayable', (id) => converting.get(id)?.abort());
 
   handle('setTheme', (id) => {
-    if (!Object.hasOwn(THEME_BARS, id)) throw new Error(t('main.unknownTheme'));
+    if (!THEME_IDS.has(id)) throw new Error(t('main.unknownTheme'));
     settings.data.theme = id;
     settings.save();
     paintBars();
@@ -738,6 +746,10 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
     });
     registerIpc();
     createWindow();
+    // Windows switched between light and dark: the bars of "Auto" follow (the pages follow by themselves).
+    nativeTheme.on('updated', () => {
+      if (settings.data.theme === 'auto') paintBars();
+    });
     updater = new Updater({
       app,
       onChange: () => publish(),

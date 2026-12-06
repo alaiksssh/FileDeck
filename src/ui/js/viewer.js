@@ -133,8 +133,8 @@ export class Viewer {
         this.autoButton = button({ icon: 'queue', class: 'ghost auto-next', onClick: () => this.setAutoNext(!this.autoNext) }),
         button({ icon: 'flag', title: t('viewer.markHere'), class: 'ghost', onClick: () => this.markHere() }),
         this.modeButton = button({ icon: 'windowed', class: 'ghost', onClick: () => this.toggleFullScreen() }),
-        this.pipButton = button({ icon: 'pip', title: t('viewer.pip'), class: 'ghost', onClick: () => this.toPip() }),
-        button({ icon: 'cornersIn', title: t('viewer.leave'), class: 'ghost', onClick: () => this.close() })));
+        // No "back to the library" button: Escape and the cross at the top already leave (the user's choice).
+        this.pipButton = button({ icon: 'pip', title: t('viewer.pip'), class: 'ghost', onClick: () => this.toPip() })));
 
     this.details = h('aside', { class: 'viewer-details info-panel', ...own });
     this.stage = h('div', {
