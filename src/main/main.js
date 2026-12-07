@@ -26,11 +26,11 @@ const { LANGUAGES } = require('../shared/i18n.mjs');
 
 const { t } = i18n;
 
-// MEDIADECK_DATA and MEDIADECK_VIDEOS isolate a test run from the real library. Without it, the data
-// folder of MediaShelf (the name up to 1.2.0) is renamed before anything opens it.
-const dataMove = process.env.MEDIADECK_DATA ? null : dataFolder(app.getPath('appData'));
-app.setPath('userData', process.env.MEDIADECK_DATA || dataMove.dir);
-// The id keeps the old name on purpose: the installer finds the MediaShelf install by it, removes it
+// FILEDECK_DATA and FILEDECK_VIDEOS isolate a test run from the real library. Without it, the data
+// folder of the old name (MediaDeck up to 1.5.1, MediaShelf up to 1.2.0) is renamed before anything opens it.
+const dataMove = process.env.FILEDECK_DATA ? null : dataFolder(app.getPath('appData'));
+app.setPath('userData', process.env.FILEDECK_DATA || dataMove.dir);
+// The id keeps the first name on purpose: the installer finds the MediaShelf or MediaDeck install by it, removes it
 // and renames its shortcuts, and Windows keeps the app's taskbar and notification settings.
 app.setAppUserModelId('local.mediashelf.app');
 
@@ -56,7 +56,7 @@ let folders;
 let welcome;
 let privacy;
 let remote; // Access from a phone (remote.js).
-let updater; // Updates of MediaDeck itself (updater.js).
+let updater; // Updates of FileDeck itself (updater.js).
 let versions;
 let music;
 let freeDisks = []; // For the status bar: refreshFreeSpace().
@@ -102,7 +102,10 @@ function setTaskbarProgress(value) {
 /** What a page gets. `unlocked` is that of the viewer: the window, or a phone with its own lock. */
 function state(unlocked = privacy.unlocked) {
   // Locked files and folders are left out here, before anything reaches the page.
-  const view = privacy.view(library.list(), library.tree(), unlocked);
+  const view = privacy.view(library.list(), library.tree(), unlocked, organizer.createdTags());
+  // The colour of a tag would give away its name: only the tags this page may see keep theirs.
+  const seen = new Set([...view.tags, ...view.clips.flatMap((clip) => clip.tags || [])]);
+  const tagColors = Object.fromEntries(Object.entries(organizer.tagColors()).filter(([tag]) => seen.has(tag)));
   return {
     version: app.getVersion(),
     scanned,
@@ -115,8 +118,8 @@ function state(unlocked = privacy.unlocked) {
     accent: settings.data.accent || 'cyan',
     categories: organizer.categories(),
     categoryLooks: organizer.categoryLooks(),
-    tagColors: organizer.tagColors(),
-    tags: organizer.createdTags(),
+    tagColors,
+    tags: view.tags,
     welcome: welcome.needed,
     disks: freeDisks,
     remote: remote?.view() ?? null,
@@ -282,6 +285,17 @@ async function trashFiles(ids) {
 }
 
 /** Files dragged onto a folder of the left column, or onto the page of a folder. */
+/**
+ * A file opened in its own Windows program, as a double-click in the Explorer: from the window, or from
+ * a phone or a browser through HubStation (on this PC's screen). `unlocked` is that of whoever asks.
+ */
+async function openOutside(id, unlocked = privacy.unlocked) {
+  const clip = library.get(id);
+  if (!privacy.allows(clip, unlocked)) throw new Error(t('clip.notFound'));
+  const error = await shell.openPath(clip.path);
+  if (error) throw new Error(t('files.cannotOpen', { error }));
+}
+
 async function moveFiles(ids, dir) {
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) throw new Error(t('clip.notFound'));
   return folders.moveFiles(ids, dir);
@@ -294,7 +308,7 @@ function registerIpc() {
     if (typeof patch?.locked === 'boolean') privacy.mayLock(patch.locked);
     library.update(ids, patch);
   });
-  // The PIN, and hidden or locked folders. Each change is sent to the page at once.
+  // The PIN, and locked folders. Each change is sent to the page at once.
   const privately = (fn) => async (...args) => {
     const value = await fn(...args);
     publish();
@@ -315,6 +329,7 @@ function registerIpc() {
   }));
   handle('rename', (id, name) => library.rename(id, name));
   handle('reveal', (id) => shell.showItemInFolder(library.get(id).path));
+  handle('openFile', (id) => openOutside(id));
   // A folder of the library, or the main one when `dir` is null.
   handle('revealFolder', async (dir = null) => {
     const target = dir === null ? mainRoot(library.list(), settings.data) : dir;
@@ -433,14 +448,6 @@ function registerIpc() {
     rescanFolders();
   });
 
-  // Access from a phone: on or off, a new pairing code, a phone that may no longer come in.
-  handle('setRemote', (on) => remote.setOn(Boolean(on)));
-  handle('newRemoteCode', () => {
-    remote.newCode();
-    publish();
-  });
-  handle('forgetRemote', (id) => remote.forget(String(id)));
-
   handle('welcomeDone', () => {
     welcome.done(t('welcome.fileText'));
     send('changed', state());
@@ -524,7 +531,7 @@ function openPip({ id, kind, src, title, time, paused, width, height }) {
   if (!pipWindow || pipWindow.isDestroyed()) {
     pipWindow = new BrowserWindow({
       ...bounds,
-      title: String(title || 'MediaDeck'),
+      title: String(title || 'FileDeck'),
       frame: false,
       resizable: true,
       maximizable: false,
@@ -559,7 +566,7 @@ function openPip({ id, kind, src, title, time, paused, width, height }) {
     pipWindow.on('closed', () => { pipWindow = null; });
   } else {
     pipWindow.setBounds(bounds);
-    pipWindow.setTitle(String(title || 'MediaDeck'));
+    pipWindow.setTitle(String(title || 'FileDeck'));
   }
   pipWindow.setAspectRatio(ratio);
   const query = new URLSearchParams({
@@ -585,7 +592,7 @@ function createWindow() {
   const kept = settings.data.window;
   const place = placeWindow(kept, areas, { width: 980, height: 640 });
   win = new BrowserWindow({
-    title: 'MediaDeck',
+    title: 'FileDeck',
     width: 1440,
     height: 900,
     ...place,
@@ -638,9 +645,9 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
   log.captureConsole();
   log.captureCrashes();
   // A start that follows no "Quit" line means the previous run ended badly.
-  log.write('INFO', `Start: MediaDeck ${app.getVersion()}, Electron ${process.versions.electron}, Windows ${os.release()}`);
-  if (dataMove?.moved) log.write('INFO', `Data folder of MediaShelf moved to ${dataMove.dir}`);
-  if (dataMove?.error) log.write('WARN', `Data folder of MediaShelf not moved, used where it is: ${dataMove.error.message}`);
+  log.write('INFO', `Start: FileDeck ${app.getVersion()}, Electron ${process.versions.electron}, Windows ${os.release()}`);
+  if (dataMove?.moved) log.write('INFO', `Old data folder moved to ${dataMove.dir}`);
+  if (dataMove?.error) log.write('WARN', `Old data folder not moved, used where it is: ${dataMove.error.message}`);
   app.on('render-process-gone', (_, contents, { reason, exitCode }) => {
     log.write('FATAL', `Page gone (${reason}, code ${exitCode}): ${contents.getURL().split('?')[0]}`);
   });
@@ -663,7 +670,12 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
     // The index can be read again from the files.
     settings = new Store(path.join(data, 'settings.json'), {}, { backups: BACKUP_DAYS });
     i18n.setLanguage(settings.data.language); // English unless another language was chosen.
-    if (!Array.isArray(settings.data.folders)) settings.data.folders = [process.env.MEDIADECK_VIDEOS || app.getPath('videos')];
+    if (!Array.isArray(settings.data.folders)) settings.data.folders = [process.env.FILEDECK_VIDEOS || app.getPath('videos')];
+    // Up to 1.4, phones paired with FileDeck itself; since 1.5 they pair with HubStation (remote.js).
+    if (settings.data.remote) {
+      delete settings.data.remote;
+      settings.save();
+    }
     welcome = new Welcome(data);
     // Files that come from now on are new until opened; those already there are not.
     if (!Number.isFinite(settings.data.newSince)) settings.data.newSince = Date.now();
@@ -683,6 +695,9 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
     compressor = new Compressor({ library, trashItem: trashWhenFree });
     organizer = new Organizer({ library, settings });
     privacy = new Privacy({ settings, meta, t });
+    // Hidden things of 1.5.1 and before become locked (privacy.js).
+    const migrated = privacy.migrate();
+    if (migrated) log.write('INFO', `${migrated} hidden files and folders are now locked`);
     versions = new Versions({ library, trashItem: trashWhenFree });
     music = new MusicFiles(path.join(data, 'music'));
     setMusicDir(music.dir);
@@ -719,6 +734,7 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
     // A phone does what the window does, through the same functions; remote.js checks what it may.
     remote = new Remote({
       settings,
+      version: app.getVersion(),
       library,
       derived,
       privacy,
@@ -742,6 +758,7 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
         changed: publish,
         playable,
         cancelPlayable: (id) => converting.get(id)?.abort(),
+        openOutside,
       },
     });
     registerIpc();

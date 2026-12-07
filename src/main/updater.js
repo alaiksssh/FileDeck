@@ -1,12 +1,12 @@
-// Updates of MediaDeck itself, from the releases of the public GitHub repository named in
+// Updates of FileDeck itself, from the releases of the public GitHub repository named in
 // package.json (build.publish). The app looks at start and every hour, and offers a newer version:
 // nothing is downloaded before the user asks for it. Once asked, it downloads in the background, and
 // installs it when the app quits, or at once when the user asks for it. Asked while
-// the download still runs, the install waits for its end, then MediaDeck closes by itself.
+// the download still runs, the install waits for its end, then FileDeck closes by itself.
 // Either way the installer shows its progress, so that nobody opens the old version while files are
-// replaced; after a quit it does not open MediaDeck again (package.json sets nsis.runAfterFinish to
+// replaced; after a quit it does not open FileDeck again (package.json sets nsis.runAfterFinish to
 // false), and after "Redémarrer maintenant" it does (--force-run).
-// It stays off when the app runs from the sources or for a check (MEDIADECK_DATA, MEDIADECK_UPDATES=off).
+// It stays off when the app runs from the sources or for a check (FILEDECK_DATA, FILEDECK_UPDATES=off).
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -19,7 +19,7 @@ const LAST_CHECK = 8e3; // How long "Installer et redémarrer" looks for a newer
 
 /** Whether this run may look for updates. */
 function updatesEnabled({ packaged, env }) {
-  return packaged && env.MEDIADECK_UPDATES !== 'off' && !env.MEDIADECK_DATA;
+  return packaged && env.FILEDECK_UPDATES !== 'off' && !env.FILEDECK_DATA;
 }
 
 /**
@@ -27,7 +27,7 @@ function updatesEnabled({ packaged, env }) {
  * app-update.yml that electron-builder writes next to app.asar.
  */
 function updaterFolder(resources = process.resourcesPath) {
-  let name = 'mediadeck-updater';
+  let name = 'filedeck-updater';
   try {
     const yml = fs.readFileSync(path.join(resources, 'app-update.yml'), 'utf8');
     name = /^updaterCacheDirName:\s*['"]?([^'"\r\n]+)/m.exec(yml)?.[1].trim() || name;
@@ -39,9 +39,9 @@ function updaterFolder(resources = process.resourcesPath) {
 
 /**
  * Whether the installer of a downloaded version is running. Windows forbids writing to a running
- * program, so its file cannot be opened for writing. Opened during the install, MediaDeck would lock
+ * program, so its file cannot be opened for writing. Opened during the install, FileDeck would lock
  * the files the installer replaces, then be closed by it; it quits at once instead. Only asked by the
- * single instance: while another MediaDeck runs, a download may hold a file of that folder.
+ * single instance: while another FileDeck runs, a download may hold a file of that folder.
  */
 function updateInstalling(folder = updaterFolder()) {
   const pending = path.join(folder, 'pending');
@@ -184,7 +184,7 @@ class Updater {
     this.updater = autoUpdater;
     // A version found is only offered: the user chooses to download it (`download`).
     autoUpdater.autoDownload = false;
-    // Its own install at quit is silent: nothing shows for a minute, and a MediaDeck opened meanwhile
+    // Its own install at quit is silent: nothing shows for a minute, and a FileDeck opened meanwhile
     // is the old one, closed by the installer. Ours shows the progress and does not reopen the app.
     autoUpdater.autoInstallOnAppQuit = false;
     // Releases carry the full installer, never a web installer; without this it warns at every check.

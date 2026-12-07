@@ -1,5 +1,5 @@
 // Saving a montage made in the editor: over the file, or as a copy next to it. There is no other
-// export in MediaDeck.
+// export in FileDeck.
 //
 // Over the file: the new file is written next to the original under a hidden name, read back whole,
 // then the original goes to the Recycle Bin and the new file takes its name. Both files are decoded
@@ -96,7 +96,7 @@ class Versions {
     if (key === clip.key) throw new Error(t('job.nothingChanged'));
 
     const dir = path.dirname(clip.path);
-    const next = path.join(dir, `.${key}.mediadeck-part`);
+    const next = path.join(dir, `.${key}.filedeck-part`);
     const before = this.meta.data[key];
     try {
       // Removed first: writing into a leftover link would write into the file it links to.

@@ -1,5 +1,7 @@
-// Index of the videos and pictures on disk, and of the folders that hold them. User details are keyed
-// by a content fingerprint, so favourites, categories and tags survive renames and moves.
+// Index of the files on disk under the folders the user chose, and of the folders that hold them: since
+// 1.6.0 every file, not only videos and pictures. Videos are read by ffprobe (length, codecs); other files
+// are only weighed. User details are keyed by a content fingerprint, so favourites, categories and tags
+// survive renames and moves.
 const { EventEmitter } = require('node:events');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
@@ -16,6 +18,9 @@ const VIDEOS = new Set(['.mp4', '.mkv', '.mov', '.webm', '.m4v', '.avi', '.flv',
   '.mpg', '.mpeg', '.3gp', '.ogv']);
 const IMAGES = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.avif']);
 const EXTENSIONS = new Set([...VIDEOS, ...IMAGES]);
+// Files Windows and Office write for themselves next to the user's: never shown.
+const SYSTEM_FILES = new Set(['desktop.ini', 'thumbs.db', 'ehthumbs.db', '.ds_store']);
+const systemFile = (name) => SYSTEM_FILES.has(name.toLowerCase()) || name.startsWith('~$');
 const SETTLE_MS = 4000;
 const SAMPLE_BYTES = 65536;
 const PROBE_VERSION = 1; // Raise when probe() learns something, so that known files are read again.
@@ -23,7 +28,13 @@ const MOVES_KEPT = 5000;
 // Folders that hold the files of programs, never media to sort.
 const SKIPPED = new Set(['$recycle.bin', 'system volume information', 'node_modules']);
 
-const kindOf = (file) => (IMAGES.has(path.extname(file).toLowerCase()) ? 'image' : 'video');
+/** 'video', 'image', or 'file' for anything else, which opens with its Windows program. */
+const kindOf = (file) => {
+  const extension = path.extname(file).toLowerCase();
+  if (IMAGES.has(extension)) return 'image';
+  if (VIDEOS.has(extension)) return 'video';
+  return 'file';
+};
 const idOf = (file) => createHash('sha1').update(file.toLowerCase()).digest('hex').slice(0, 20);
 const lower = (dir) => path.resolve(dir).toLowerCase();
 /** Whether `file` is `dir` or lies somewhere inside it. */
@@ -44,7 +55,7 @@ async function fingerprint(file, size) {
   }
 }
 
-/** The media files under `root`, and every folder met, hidden ones left out. */
+/** The files under `root`, and every folder met; those starting with a dot and files of Windows left out. */
 async function walk(root) {
   const files = [];
   const dirs = [];
@@ -61,7 +72,7 @@ async function walk(root) {
       if (entry.isDirectory()) {
         dirs.push(full);
         await visit(full);
-      } else if (EXTENSIONS.has(path.extname(entry.name).toLowerCase())) files.push(full);
+      } else if (entry.isFile() && !systemFile(entry.name)) files.push(full);
     }
   };
   await visit(root);
@@ -181,6 +192,15 @@ class Library extends EventEmitter {
             return;
           }
           const key = await fingerprint(file, stat.size);
+          if (kind === 'file') {
+            // Nothing to read in it: ffprobe would take time over documents and archives for nothing.
+            info = { stamp, version: PROBE_VERSION, key, duration: 0, audio: [] };
+            this.index.data[id] = info;
+            this.index.save();
+            const { stamp: _, version, ...known } = info;
+            next.set(id, { ...base, ...known, stamp });
+            return;
+          }
           try {
             const probed = await probe(file);
             // A picture has no length, even a GIF that moves: it shows as a picture.
@@ -282,11 +302,9 @@ class Library extends EventEmitter {
       const meta = { ...this.meta.data[key] };
       if (typeof patch.favorite === 'boolean') meta.favorite = patch.favorite;
       if (patch.seen === true) meta.seen = true;
-      // Hidden or locked (privacy.js); main.js checks that a lock can be set or taken off.
-      for (const flag of ['hidden', 'locked']) {
-        if (patch[flag] === true) meta[flag] = true;
-        if (patch[flag] === false) delete meta[flag];
-      }
+      // Locked (privacy.js); main.js checks that a lock can be set or taken off.
+      if (patch.locked === true) meta.locked = true;
+      if (patch.locked === false) delete meta.locked;
       if (typeof patch.title === 'string') meta.title = cleanTitle(patch.title);
       if (typeof patch.category === 'string') meta.category = cleanCategory(patch.category);
       const added = [patch.addTag, ...(Array.isArray(patch.addTags) ? patch.addTags : [])]
@@ -407,7 +425,7 @@ class Library extends EventEmitter {
     return carryTime(this.meta.data[key]?.thumb, pieces);
   }
 
-  /** A file that MediaDeck just put in place: it is known at once, without waiting for it to settle. */
+  /** A file that FileDeck just put in place: it is known at once, without waiting for it to settle. */
   async adopt(file, info, key) {
     const { size, mtimeMs } = await fs.promises.stat(file);
     const id = idOf(file);
@@ -423,4 +441,4 @@ class Library extends EventEmitter {
   }
 }
 
-module.exports = { Library, fingerprint, walk, freeName, idOf, inside, kindOf, EXTENSIONS, VIDEOS, IMAGES };
+module.exports = { Library, fingerprint, walk, freeName, idOf, inside, kindOf, systemFile, EXTENSIONS, VIDEOS, IMAGES };

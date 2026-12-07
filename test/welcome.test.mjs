@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { Welcome, FILE } = require('../src/main/welcome');
 
 test('the screen shows until its file is written, and again once the file is deleted', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mediadeck-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filedeck-test-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const welcome = new Welcome(dir);
   assert.equal(welcome.needed, true);

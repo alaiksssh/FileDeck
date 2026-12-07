@@ -21,13 +21,15 @@ const write = (file, content) => {
 
 /** A library over a temporary folder holding a few files; `done()` removes it all. */
 async function setup() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mediadeck-folders-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filedeck-folders-'));
   const root = path.join(dir, 'Media');
   write(path.join(root, 'loose.png'), Buffer.alloc(3000, 1));
   write(path.join(root, 'Films', 'movie.mp4'), Buffer.alloc(5000, 2));
   write(path.join(root, 'Films', 'Old', 'older.mkv'), Buffer.alloc(4000, 3));
   write(path.join(root, 'Photos', 'beach.jpg'), Buffer.alloc(2000, 4));
   write(path.join(root, 'Photos', 'notes.txt'), 'not a media file');
+  write(path.join(root, 'Photos', 'desktop.ini'), '[.ShellClassInfo]');
+  write(path.join(root, 'Photos', '~$report.docx'), 'lock of Word');
   fs.mkdirSync(path.join(root, 'Empty'));
   fs.mkdirSync(path.join(root, '.hidden'));
   const settings = store({ folders: [root], categories: [], tags: [] });
@@ -50,12 +52,16 @@ async function setup() {
 
 const names = (node) => node.children.map((child) => [child.name, names(child)]);
 
-test('the scan finds the videos and pictures, and every folder as a tree', async () => {
+test('the scan finds every file, and every folder as a tree', async () => {
   const { root, library, byName, done } = await setup();
   try {
-    assert.deepEqual(library.list().map((clip) => clip.name).sort(), ['beach', 'loose', 'movie', 'older']);
+    // Files of Windows and Office (desktop.ini, ~$ locks) are left out.
+    assert.deepEqual(library.list().map((clip) => clip.name).sort(), ['beach', 'loose', 'movie', 'notes', 'older']);
     assert.equal(byName('beach').kind, 'image');
     assert.equal(byName('movie').kind, 'video');
+    assert.equal(byName('notes').kind, 'file');
+    assert.equal(byName('notes').ext, 'txt');
+    assert.ok(byName('notes').key && !byName('notes').broken, 'a file is weighed, not probed');
     assert.equal(byName('older').dir, path.join(root, 'Films', 'Old'));
     const [tree] = library.tree();
     assert.equal(tree.path, root);

@@ -3,6 +3,7 @@
 import { h, icon, call } from './dom.js';
 import * as format from './format.js';
 import { t, decimal } from './i18n.js';
+import { fileType } from '/shared/fileTypes.mjs';
 
 /** Columns of the list: [class, heading, sort when clicked, sort when clicked again]. */
 const COLUMNS = [
@@ -18,7 +19,23 @@ const quality = (clip) => (clip.height ? `${clip.width}×${clip.height}` : '');
 const folderName = (clip) => clip.dir?.split(/[\\/]/).filter(Boolean).at(-1) || '';
 export const thumbSrc = (clip) => `/thumb/${clip.id}?${clip.key}${clip.thumb === null ? '' : `-${clip.thumb}`}`;
 /** Whether the file can be shown: a video still being written or unreadable cannot. */
-export const viewable = (clip) => !clip.busy && Boolean(clip.key) && (!clip.broken || clip.kind === 'image');
+export const viewable = (clip) => clip.kind !== 'file' && !clip.busy && Boolean(clip.key) && (!clip.broken || clip.kind === 'image');
+/** Whether the file can be opened: in the viewer, or for any other file, in its Windows program. */
+export const usable = (clip) => viewable(clip) || (clip.kind === 'file' && !clip.busy && Boolean(clip.key));
+
+/** The name of what a file is: video, picture, or the type of any other file (PDF, archive...). */
+export function kindName(clip) {
+  if (clip.kind === 'video') return t('info.video');
+  if (clip.kind === 'image') return t('info.image');
+  return t(`fileType.${fileType(clip.ext).type}`);
+}
+
+/** The icon of a file: a film, a picture, or that of its type. */
+export function kindIcon(clip) {
+  if (clip.kind === 'video') return 'film';
+  if (clip.kind === 'image') return 'image';
+  return fileType(clip.ext).icon;
+}
 
 export function listHead(library) {
   return h('div', { class: 'list-head', role: 'row' }, h('span', { class: 'list-thumb' }),
@@ -42,7 +59,7 @@ export function listRow(library, clip, handlers) {
     'aria-label': format.title(clip),
     ...handlers,
   },
-  h('span', { class: 'list-thumb' }, viewable(clip) && h('img', {
+  h('span', { class: `list-thumb ${clip.kind === 'file' ? 'file-thumb' : ''}` }, clip.kind === 'file' && icon(kindIcon(clip)), viewable(clip) && h('img', {
     src: thumbSrc(clip),
     loading: 'lazy',
     draggable: 'false',
@@ -51,7 +68,7 @@ export function listRow(library, clip, handlers) {
   })),
   h('span', { class: 'list-col list-title' }, clip.favorite && icon('heartOn'), h('b', {}, format.title(clip))),
   h('span', { class: 'list-col list-folder', title: clip.dir }, folderName(clip)),
-  h('span', { class: 'list-col list-duration' }, clip.kind === 'video' ? format.duration(clip.duration) : icon('image')),
+  h('span', { class: 'list-col list-duration' }, clip.kind === 'video' ? format.duration(clip.duration) : icon(kindIcon(clip))),
   h('span', { class: 'list-col list-size' }, format.bytes(clip.size)),
   h('span', { class: 'list-col list-quality' }, quality(clip)),
   h('span', { class: 'list-col list-date' }, format.when(clip.date)),
@@ -84,7 +101,7 @@ export function infoPanel(app, clips) {
     h('h2', {}, format.title(clip)),
     h('p', { class: 'info-file' }, `${clip.name}.${clip.ext}`),
     h('dl', {}, ...[
-      row(t('info.kind'), video ? t('info.video') : t('info.image')),
+      row(t('info.kind'), kindName(clip)),
       row(t('list.folder'), folderName(clip)),
       row(t('list.date'), format.when(clip.date)),
       video && row(t('list.duration'), format.duration(clip.duration, 1)),

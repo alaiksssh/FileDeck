@@ -6,14 +6,16 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { Remote, isPrivate, deviceKind, addresses } = require('../src/main/remote');
+const { Remote } = require('../src/main/remote');
 const { Privacy } = require('../src/main/privacy');
 
 const fakeStore = (data = {}) => ({ data, saves: 0, save() { this.saves += 1; } });
 
+const PHONE = '0123456789abcdef';
+
 /** A server on a free port of this PC, with a library of three files, one of them locked. */
-async function setup() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mediadeck-remote-'));
+async function setup({ links = '' } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filedeck-remote-'));
   const root = path.join(dir, 'Médias');
   const secret = path.join(root, 'Secret');
   fs.mkdirSync(secret, { recursive: true });
@@ -27,7 +29,7 @@ async function setup() {
     { id: 'c3', key: 'kc', kind: 'image', name: 'Privé', ext: 'jpg', dir: secret, path: write(path.join(secret, 'Privé.jpg'), 'privé'), tags: [] },
   ];
   const thumb = write(path.join(dir, 'thumb.jpg'), 'thumb');
-  const settings = fakeStore({ folders: [root], remote: { on: true, port: 0 } });
+  const settings = fakeStore({ folders: [root] });
   const meta = fakeStore({});
   const privacy = new Privacy({ settings, meta, t: (key) => key, delay: async () => {} });
   await privacy.setPin('2580');
@@ -61,92 +63,79 @@ async function setup() {
     actions,
     language: () => 'fr',
     t: (key) => key,
-    // Only this PC, so that the tests never open a port to the network.
-    listen: (server) => new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); }),
+    version: '9.9.9',
+    links,
+    port: 0,
     now: () => now,
   });
   await remote.start();
   const base = `http://127.0.0.1:${remote.server.address().port}`;
-  let cookie = '';
-  const get = (url, headers = {}) => fetch(base + url, { headers: { cookie, ...headers } });
+  // What HubStation adds to every request of the phone: the key of this run and the phone's id.
+  let hub = { 'x-hub-key': remote.key, 'x-hub-device': PHONE };
+  const get = (url, headers = {}) => fetch(base + url, { headers: { ...hub, ...headers } });
   const post = (name, body, headers = { 'X-Shelf': '1' }) => fetch(`${base}/api/${name}`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', cookie, ...headers }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...hub, ...headers }, body: JSON.stringify(body),
   });
-  const pair = async () => {
-    const response = await post('pair', { code: remote.code });
-    cookie = response.headers.get('set-cookie').split(';')[0];
-    return response;
-  };
+  const as = (headers) => { hub = headers; };
   const done = async () => {
     await remote.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { remote, settings, privacy, clips, root, secret, calls, get, post, pair, done, tick: (ms) => { now += ms; } };
+  return { remote, settings, privacy, clips, root, secret, calls, get, post, as, done, dir, tick: (ms) => { now += ms; } };
 }
 
-test('only private networks are answered: home, link, loopback and Tailscale', () => {
-  for (const ip of ['192.168.1.20', '::ffff:192.168.1.20', '10.0.0.5', '172.16.3.4', '172.31.255.1', '100.101.102.103',
-    '127.0.0.1', '::1', 'fe80::1', 'fd7a:115c:a1e0::1', '169.254.3.3']) assert.equal(isPrivate(ip), true, ip);
-  for (const ip of ['8.8.8.8', '::ffff:93.184.216.34', '172.32.0.1', '100.128.0.1', '2a01:cb00::1', '', undefined]) {
-    assert.equal(isPrivate(ip), false, String(ip));
-  }
-});
-
-test('the addresses to type list the home network first, Tailscale after, and nothing public', () => {
-  const list = addresses(47811, {
-    Tailscale: [{ family: 'IPv4', address: '100.88.1.2', internal: false }],
-    'Wi-Fi': [{ family: 'IPv4', address: '192.168.1.20', internal: false }, { family: 'IPv6', address: 'fe80::1', internal: false }],
-    Loopback: [{ family: 'IPv4', address: '127.0.0.1', internal: true }],
-    Box: [{ family: 'IPv4', address: '86.1.2.3', internal: false }],
-  });
-  assert.deepEqual(list.map((item) => item.url), ['http://192.168.1.20:47811', 'http://100.88.1.2:47811']);
-  assert.equal(list[1].tailscale, true);
-  assert.equal(deviceKind('Mozilla/5.0 (Linux; Android 14; K) Chrome/131'), 'android');
-  assert.equal(deviceKind('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)'), 'iphone');
-});
-
-test('nothing of the library without pairing; a wrong code five times gives a new one', async () => {
-  const { remote, get, post, done } = await setup();
+test('only HubStation, with the key of this run, gets anything: the page included', async () => {
+  const { remote, get, as, done } = await setup();
   try {
-    assert.equal((await get('/api/state')).status, 401);
-    assert.equal((await get('/media/a1')).status, 401);
-    assert.equal((await get('/thumb/a1')).status, 401);
-    const hello = await (await get('/api/hello')).json();
-    assert.deepEqual(hello.value, { language: 'fr', paired: false });
-    const code = remote.code;
-    const wrong = code === '000000' ? '111111' : '000000';
-    for (let i = 0; i < 4; i += 1) assert.equal((await (await post('pair', { code: wrong })).json()).error, 'remote.wrongCode');
-    assert.equal(remote.code, code);
-    await post('pair', { code: wrong });
-    assert.notEqual(remote.code, code, 'the code changed after five wrong ones');
-    assert.equal((await (await post('pair', { code })).json()).error, 'remote.wrongCode', 'the old code no longer works');
-  } finally {
-    await done();
-  }
-});
-
-test('a paired phone keeps a token the PC only knows hashed, and the code serves once', async () => {
-  const { remote, settings, get, pair, done } = await setup();
-  try {
-    const code = remote.code;
-    const response = await pair();
-    assert.match(response.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
-    const token = response.headers.get('set-cookie').split(';')[0].split('=')[1];
-    assert.equal(JSON.stringify(settings.data).includes(token), false);
-    assert.equal(settings.data.remote.devices.length, 1);
-    assert.notEqual(remote.code, code);
+    assert.equal(remote.server.address().address, '127.0.0.1', 'never on the network');
+    for (const headers of [{}, { 'x-hub-key': 'x'.repeat(43), 'x-hub-device': PHONE }, { 'x-hub-key': remote.key }, { 'x-hub-key': remote.key, 'x-hub-device': 'phone' }]) {
+      as(headers);
+      for (const url of ['/', '/api/hello', '/api/state', '/media/a1', '/thumb/a1', '/ui/remote/phone.js']) {
+        assert.equal((await get(url)).status, 403, `${url} with ${JSON.stringify(headers)}`);
+      }
+    }
+    as({ 'x-hub-key': remote.key, 'x-hub-device': PHONE });
     assert.equal((await get('/api/state')).status, 200);
-    assert.equal((await (await get('/api/hello')).json()).value.paired, true);
-    assert.equal(JSON.stringify(remote.view()).includes(settings.data.remote.devices[0].hash), false, 'the settings page never gets the hash');
+    assert.deepEqual((await (await get('/api/hello')).json()).value, { language: 'fr', paired: true });
   } finally {
     await done();
   }
+});
+
+test('the link for HubStation: written only when HubStation is on this PC, removed at the end', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'filedeck-link-'));
+  const links = path.join(dir, 'HubStation', 'links');
+  const absent = await setup({ links });
+  try {
+    assert.equal(fs.existsSync(links), false, 'no HubStation: nothing written');
+    assert.equal(absent.remote.view().linked, false);
+  } finally {
+    await absent.done();
+  }
+  fs.mkdirSync(path.dirname(links), { recursive: true });
+  const { remote, done } = await setup({ links });
+  const file = path.join(links, 'filedeck.json');
+  try {
+    const link = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepEqual([link.id, link.port, link.key, link.pid, link.version], ['filedeck', remote.server.address().port, remote.key, process.pid, '9.9.9']);
+    assert.equal(remote.view().linked, true);
+    assert.equal(JSON.stringify(remote.view()).includes(remote.key), false, 'the settings page never gets the key');
+  } finally {
+    await done();
+  }
+  assert.equal(fs.existsSync(file), false, 'removed when FileDeck stops');
+  // Another run's link is left alone.
+  fs.writeFileSync(file, JSON.stringify({ id: 'filedeck', pid: process.pid + 1 }));
+  const other = await setup({ links });
+  fs.writeFileSync(file, JSON.stringify({ id: 'filedeck', pid: process.pid + 1 }));
+  await other.done();
+  assert.equal(fs.existsSync(file), true);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('a phone has its own lock: locked files stay out until the PIN is typed on it', async () => {
-  const { get, post, pair, tick, done } = await setup();
+  const { get, post, tick, done } = await setup();
   try {
-    await pair();
     const ids = async () => (await (await get('/api/state')).json()).value.clips.map((clip) => clip.id);
     assert.deepEqual(await ids(), ['a1', 'b2'], 'the PC is unlocked, the phone is not');
     assert.equal((await get('/thumb/c3')).status, 404);
@@ -163,25 +152,24 @@ test('a phone has its own lock: locked files stay out until the PIN is typed on 
   }
 });
 
-test('locking on the PC locks the phones, and an unpaired phone no longer gets in', async () => {
-  const { remote, get, post, pair, done } = await setup();
+test('locking on the PC locks the phones; each phone has its own lock', async () => {
+  const { remote, get, post, as, done } = await setup();
   try {
-    await pair();
     await post('unlock', { pin: '2580' });
+    assert.equal((await get('/media/c3')).status, 200);
+    as({ 'x-hub-key': remote.key, 'x-hub-device': 'fedcba9876543210' });
+    assert.equal((await get('/media/c3')).status, 404, 'another phone stays locked');
+    as({ 'x-hub-key': remote.key, 'x-hub-device': PHONE });
     remote.lockAll();
     assert.equal((await get('/media/c3')).status, 404);
-    const [device] = remote.data.devices;
-    remote.forget(device.id);
-    assert.equal((await get('/api/state')).status, 401);
   } finally {
     await done();
   }
 });
 
 test('files are served with ranges, thumbnails can be kept by the phone', async () => {
-  const { get, pair, done } = await setup();
+  const { get, done } = await setup();
   try {
-    await pair();
     const part = await get('/media/b2', { range: 'bytes=2-5' });
     assert.equal(part.status, 206);
     assert.equal(await part.text(), '2345');
@@ -197,9 +185,8 @@ test('files are served with ranges, thumbnails can be kept by the phone', async 
 });
 
 test('changes need the header no other site can send, and only allowed details of a file change', async () => {
-  const { get, post, pair, calls, secret, done } = await setup();
+  const { get, post, calls, secret, done } = await setup();
   try {
-    await pair();
     assert.equal((await post('update', { ids: ['a1'], patch: { favorite: true } }, {})).status, 403);
     await post('update', { ids: ['a1'], patch: { favorite: true, edit: { pieces: [] }, thumb: 3, category: 'Été' } });
     assert.deepEqual(calls.at(-1), ['update', ['a1'], { favorite: true, category: 'Été' }]);
@@ -228,7 +215,7 @@ test('the page and its modules are served, nothing else of the app or the disk',
     assert.equal((await get('/ui/remote/phone.js')).status, 200);
     assert.equal((await get('/shared/i18n.mjs')).status, 200);
     assert.equal((await get('/ui/js/icons.js')).status, 200);
-    // Refused: not found, or not paired, never the file.
+    // Refused: not found, never the file.
     for (const url of ['/ui/js/library.js', '/main/main.js', '/ui/remote/../../main/main.js', '/ui/remote/..%2f..%2fmain%2fmain.js',
       '/ui/remote/..%5c..%5cmain%5cmain.js']) {
       const response = await get(url);
@@ -240,14 +227,12 @@ test('the page and its modules are served, nothing else of the app or the disk',
   }
 });
 
-test('turned off, the server stops and the phones lose their unlock', async () => {
-  const { remote, pair, post, done } = await setup();
+test('stopped, the server closes and the phones lose their unlock', async () => {
+  const { remote, post, done } = await setup();
   try {
-    await pair();
     await post('unlock', { pin: '2580' });
-    await remote.setOn(false);
+    await remote.stop();
     assert.equal(remote.server, null);
-    assert.equal(remote.sessions.size, 0);
     assert.equal(remote.view().running, false);
   } finally {
     await done();

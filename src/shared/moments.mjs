@@ -1,4 +1,4 @@
-// Moments are points in the file of a video: { id, kind, time, name, color }. In MediaDeck they are
+// Moments are points in the file of a video: { id, kind, time, name, color }. In FileDeck they are
 // only marks placed by hand in the editor. A montage shows those of the parts of the picture that it
 // plays, as often as it plays them.
 import { VIDEO } from './pieces.mjs';

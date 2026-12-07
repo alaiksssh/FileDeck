@@ -127,7 +127,7 @@ class Compressor {
     if (!format && existsSync(target)) throw new Skip(t('compress.nameTaken', { name: path.basename(target) }));
 
     // Next to the video, so the result is moved and never copied from another disk.
-    const out = path.join(dir, `.compress-${process.pid}-${Date.now()}.mediadeck-part`);
+    const out = path.join(dir, `.compress-${process.pid}-${Date.now()}.filedeck-part`);
     let key = null;
     let before;
     let aside = null;

@@ -12,7 +12,7 @@ const fakeStore = (data = {}) => ({ data, saves: 0, save() { this.saves += 1; } 
 
 function setup() {
   const settings = fakeStore({ folders: [ROOT] });
-  const meta = fakeStore({ a: {}, b: { hidden: true }, c: { locked: true }, d: {} });
+  const meta = fakeStore({ a: {}, b: { favorite: true }, c: { locked: true }, d: {} });
   const waits = [];
   const privacy = new Privacy({ settings, meta, t: (key) => key, delay: async (ms) => { waits.push(ms); } });
   const clips = [
@@ -25,19 +25,29 @@ function setup() {
   return { settings, meta, privacy, clips, tree, waits };
 }
 
-test('a locked file stays out of the page until the PIN is typed, a hidden one is only marked', async () => {
+test('a locked file stays out of the page until the PIN is typed', async () => {
   const { privacy, clips, tree } = setup();
   await privacy.setPin('1234');
   privacy.lock();
   let view = privacy.view(clips, tree);
   assert.deepEqual(view.clips.map((clip) => clip.id), ['1', '2', '4']);
-  assert.equal(view.clips[1].hidden, true);
+  assert.equal('hidden' in view.clips[1], false);
   assert.equal(privacy.allows(clips[2]), false);
   await privacy.unlock('1234');
   view = privacy.view(clips, tree);
   assert.deepEqual(view.clips.map((clip) => clip.id), ['1', '2', '3', '4']);
   assert.equal(view.clips[2].locked, true);
-  assert.deepEqual(view.privacy, { pin: true, pinLength: 4, unlocked: true });
+  assert.deepEqual(view.privacy, { pin: true, pinLength: 4, unlocked: true, orphans: false });
+});
+
+test('a tag that only locked files carry leaves the list while they are locked', async () => {
+  const { privacy, clips, tree } = setup();
+  clips[2].tags = ['secret', 'both'];
+  clips[0].tags = ['both'];
+  await privacy.setPin('1234');
+  privacy.lock();
+  assert.deepEqual(privacy.view(clips, tree, false, ['secret', 'both', 'empty']).tags, ['both', 'empty']);
+  assert.deepEqual(privacy.view(clips, tree, true, ['secret', 'both', 'empty']).tags, ['secret', 'both', 'empty']);
 });
 
 test('the length of the PIN is kept, and learnt for a PIN made before it was', async () => {
@@ -53,7 +63,7 @@ test('the length of the PIN is kept, and learnt for a PIN made before it was', a
   assert.equal(privacy.view(clips, tree).privacy.pinLength, 6);
 });
 
-test('a locked folder takes its folders and files with it, and so does a hidden one', async () => {
+test('a locked folder takes its folders and files with it', async () => {
   const { privacy, clips, tree } = setup();
   await privacy.setPin('2468');
   privacy.setFolder(at('Secret'), { locked: true });
@@ -63,12 +73,9 @@ test('a locked folder takes its folders and files with it, and so does a hidden 
   assert.equal(view.clips.some((clip) => clip.id === '4'), false);
   assert.equal(privacy.allows(clips[3]), false);
 
-  privacy.setFolder(at('Secret'), { hidden: true });
   await privacy.unlock('2468');
   const shown = privacy.view(clips, tree);
-  assert.equal(shown.tree[0].children[0].hidden, true);
   assert.equal(shown.tree[0].children[0].locked, true);
-  assert.equal(shown.clips.find((clip) => clip.id === '4').inHidden, true);
   assert.equal(shown.clips.find((clip) => clip.id === '4').inLocked, true);
 });
 
@@ -80,7 +87,7 @@ test('a phone sees with its own lock: the PIN typed on the PC does not open it',
   const phone = privacy.view(clips, tree, false);
   assert.deepEqual(phone.clips.map((clip) => clip.id), ['1', '2']);
   assert.equal(phone.tree[0].children.length, 0);
-  assert.deepEqual(phone.privacy, { pin: true, pinLength: 4, unlocked: false });
+  assert.deepEqual(phone.privacy, { pin: true, pinLength: 4, unlocked: false, orphans: false });
   assert.equal(privacy.allows(clips[2], false), false);
   assert.throws(() => privacy.mayLock(false, false), /privacy.locked/);
   assert.throws(() => privacy.setFolder(at('Secret'), { locked: false }, false), /privacy.locked/);
@@ -124,23 +131,41 @@ test('wrong PINs make each next answer wait longer', async () => {
   assert.equal(privacy.failures, 0);
 });
 
-test('without a PIN, what was locked becomes hidden', async () => {
+test('removing the PIN takes every lock off', async () => {
   const { privacy, meta, settings } = setup();
   await privacy.setPin('4321');
   privacy.setFolder(at('Secret'), { locked: true });
   await assert.rejects(privacy.removePin('0000'), /privacy.wrongPin/);
   await privacy.removePin('4321');
   assert.equal(privacy.hasPin(), false);
-  assert.deepEqual(meta.data.c, { hidden: true });
+  assert.deepEqual(meta.data.c, {});
   assert.deepEqual(settings.data.lockedFolders, []);
-  assert.deepEqual(settings.data.hiddenFolders, [at('Secret')]);
+  assert.equal(privacy.orphans(), false);
 });
 
-test('a hidden or locked folder renamed or moved keeps its flags, with the folders inside it', () => {
+test('hidden things of 1.5.1 become locked, and ask for a PIN when there is none', async () => {
+  const { privacy, meta, settings, clips, tree } = setup();
+  meta.data.b = { hidden: true, favorite: true };
+  settings.data.hiddenFolders = [at('Secret')];
+  assert.equal(privacy.migrate(), 2);
+  assert.deepEqual(meta.data.b, { favorite: true, locked: true });
+  assert.deepEqual(settings.data.lockedFolders, [at('Secret')]);
+  assert.equal('hiddenFolders' in settings.data, false);
+  assert.equal(privacy.migrate(), 0);
+  const view = privacy.view(clips, tree, false);
+  assert.deepEqual(view.clips.map((clip) => clip.id), ['1']);
+  assert.equal(view.privacy.orphans, true);
+  await privacy.setPin('2580');
+  assert.equal(privacy.view(clips, tree).privacy.orphans, false);
+  assert.equal(privacy.view(clips, tree).clips.length, 4);
+});
+
+test('a locked folder renamed or moved keeps its lock, with the folders inside it', async () => {
   const { privacy, settings } = setup();
-  privacy.setFolder(at('Secret', 'Deep'), { hidden: true });
+  await privacy.setPin('1357');
+  privacy.setFolder(at('Secret', 'Deep'), { locked: true });
   privacy.moved(at('Secret'), at('Private'));
-  assert.deepEqual(settings.data.hiddenFolders, [at('Private', 'Deep')]);
+  assert.deepEqual(settings.data.lockedFolders, [at('Private', 'Deep')]);
   privacy.moved(at('Other'), at('Elsewhere'));
-  assert.deepEqual(settings.data.hiddenFolders, [at('Private', 'Deep')]);
+  assert.deepEqual(settings.data.lockedFolders, [at('Private', 'Deep')]);
 });

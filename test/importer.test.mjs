@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const { mainRoot, mediaIn, cleanPatch, importFiles, mostCommon } = require('../src/main/importer');
 const { fingerprint } = require('../src/main/library');
 
-const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'mediadeck-import-'));
+const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'filedeck-import-'));
 const there = () => true;
 
 test('the folder named most often wins, whatever its case', () => {
@@ -33,14 +33,14 @@ test('only the details a drop may give are kept', () => {
   assert.deepEqual(cleanPatch(), {});
 });
 
-test('dropped folders give their videos and pictures, once each', async () => {
+test('dropped folders give their files, once each', async () => {
   const dir = temp();
   try {
     fs.mkdirSync(path.join(dir, 'sub'));
     for (const name of ['a.mp4', 'sub/b.MKV', 'sub/c.JPG', 'notes.txt']) fs.writeFileSync(path.join(dir, name), 'x');
     const found = await mediaIn([dir, path.join(dir, 'a.mp4'), path.join(dir, 'notes.txt'), path.join(dir, 'gone.mp4')]);
     assert.deepEqual(found.map((file) => path.relative(dir, file)).sort(),
-      ['a.mp4', path.join('sub', 'b.MKV'), path.join('sub', 'c.JPG')]);
+      ['a.mp4', 'notes.txt', path.join('sub', 'b.MKV'), path.join('sub', 'c.JPG')]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

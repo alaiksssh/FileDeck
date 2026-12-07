@@ -1,10 +1,10 @@
 {
-  "name": "mediadeck",
-  "productName": "MediaDeck",
-  "version": "1.4.1",
+  "name": "filedeck",
+  "productName": "FileDeck",
+  "version": "1.6.0",
   "private": true,
-  "description": "Library of local videos and pictures, sorted by folders, categories and tags",
-  "author": "MediaDeck",
+  "description": "Explorer of your own folders: every file, videos and pictures with a preview, sorted by folders, categories and tags",
+  "author": "FileDeck",
   "license": "UNLICENSED",
   "main": "src/main/main.js",
   "devDependencies": {
@@ -20,7 +20,7 @@
   },
   "build": {
     "appId": "local.mediashelf.app",
-    "productName": "MediaDeck",
+    "productName": "FileDeck",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -48,7 +48,7 @@
       {
         "provider": "github",
         "owner": "alaiksssh",
-        "repo": "MediaDeck",
+        "repo": "FileDeck",
         "releaseType": "release"
       }
     ],
@@ -61,8 +61,8 @@
       "runAfterFinish": false,
       "perMachine": false,
       "deleteAppDataOnUninstall": false,
-      "artifactName": "MediaDeck-Setup-${version}.exe",
-      "shortcutName": "MediaDeck"
+      "artifactName": "FileDeck-Setup-${version}.exe",
+      "shortcutName": "FileDeck"
     }
   },
   "dependencies": {

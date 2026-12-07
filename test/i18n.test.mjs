@@ -5,6 +5,8 @@ import path from 'node:path';
 import { DICTIONARIES, LANGUAGES, translator, languageOf } from '../src/shared/i18n.mjs';
 import { AGES } from '../src/shared/storage.mjs';
 import { COLORS, CATEGORY_ICONS } from '../src/shared/looks.mjs';
+import { FILE_TYPES } from '../src/shared/fileTypes.mjs';
+import { ICONS } from '../src/ui/js/icons.js';
 
 const { en } = DICTIONARIES;
 const placeholders = (text) => [...JSON.stringify(text).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
@@ -61,13 +63,18 @@ test('every key the code asks for exists', () => {
   for (const age of AGES) used.add(`age.${age.id}`);
   for (const color of COLORS) used.add(`color.${color}`);
   for (const name of CATEGORY_ICONS) used.add(`look.icons.${name}`);
+  for (const { type } of FILE_TYPES) used.add(`fileType.${type}`);
   const missing = [...used].filter((key) => !Object.hasOwn(en, key));
   assert.deepEqual(missing, []);
 });
 
 test('no key of the dictionaries is left unused', () => {
   const unused = Object.keys(en).filter((key) => !code.includes(`'${key}'`) && !code.includes(`"${key}"`)
-    // Families named from a value in the code: ages, colours, icons of categories.
-    && !/^(age|color|look\.icons)\./.test(key));
+    // Families named from a value in the code: ages, colours, icons of categories, types of files.
+    && !/^(age|color|look\.icons|fileType)\./.test(key));
   assert.deepEqual(unused, []);
+});
+
+test('every type of file has its icon', () => {
+  assert.deepEqual(FILE_TYPES.filter(({ icon }) => !ICONS[icon]), []);
 });

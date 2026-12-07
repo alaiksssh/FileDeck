@@ -439,24 +439,10 @@ progress::-webkit-progress-value { background: var(--accent); }
 .folder-row span { flex: 1; overflow-wrap: anywhere; }
 .folder-row.offline span { color: var(--low); }
 
-/* Réglages, access from a phone: the addresses, the pairing code in big digits, the phones. */
-.remote-switch { margin-top: 4px; }
-.remote-steps { margin-top: 12px; }
-.remote-address b, .folder-row b { display: block; color: var(--text); font-weight: 600; user-select: text; }
+/* Réglages, access from a phone: whether HubStation reaches FileDeck. */
+.folder-row b { display: block; color: var(--text); font-weight: 600; user-select: text; }
 .folder-row small { display: block; color: var(--dim); font-size: 12px; }
-.remote-code-row { display: flex; align-items: center; gap: 14px; margin-bottom: 10px; }
-.remote-code {
-  padding: 6px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-banner);
-  background: var(--bg);
-  color: var(--accent);
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: .12em;
-  font-variant-numeric: tabular-nums;
-  user-select: text;
-}
+.remote-linked { color: var(--ok); }
 .remote-error { color: var(--low); }
 
 .keys {

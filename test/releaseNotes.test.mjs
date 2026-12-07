@@ -13,7 +13,7 @@ const HTML = `<h3>Nouveautés</h3>
 <li>Full screen is for clips <strong>only</strong>.</li>
 <li>Kills, deaths &amp; marks: an arrow at the bottom.</li>
 </ul>
-<p>Première installation : <code>MediaDeck-Setup-1.13.4.exe</code></p>`;
+<p>Première installation : <code>FileDeck-Setup-1.13.4.exe</code></p>`;
 
 test('the list of the language of the app, as plain text', () => {
   assert.deepEqual(notesFor(HTML, 'fr'), ['Le plein écran est réservé aux clips.', 'Kills, morts & repères : une flèche en bas.']);

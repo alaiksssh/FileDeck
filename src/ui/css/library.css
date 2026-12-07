@@ -951,11 +951,8 @@ body.dragging-items * { cursor: grabbing !important; user-select: none; }
 
 .empty .btn.primary { margin-top: 4px; padding-inline: 18px; }
 
-/* Hidden things, while shown, are dimmed; hidden and locked ones carry a small sign. */
-.card.is-hidden .thumb img { opacity: .45; }
-.card.is-hidden .label { opacity: .6; }
+/* Locked things, once the PIN was typed, carry a small sign. */
 .badge.secret { color: var(--warn); padding: 0 5px; }
-.folder-node.is-hidden .name { opacity: .55; }
 .folder-node .secret { display: inline-flex; flex: none; color: var(--warn); }
 .folder-node .secret .icon { width: 12px; height: 12px; }
 
@@ -994,3 +991,11 @@ body.dragging-items * { cursor: grabbing !important; user-select: none; }
 @keyframes pin-dot { from { transform: scale(.3); } }
 @media (prefers-reduced-motion: reduce) { .pin-box, .pin-box.filled::after { animation: none; transition: none; } }
 .pin-note { margin: 6px 0 0; color: var(--low); }
+
+/* Any file that is neither a video nor a picture: the icon of its type in the middle of the card, as in
+   the Explorer, tinted with the main colour, and its extension where a video shows its length. */
+.thumb.file-thumb { display: grid; place-items: center; }
+.thumb.file-thumb .file-icon { display: grid; place-items: center; width: 34%; max-width: 96px; aspect-ratio: 1; color: var(--accent); opacity: .9; }
+.thumb.file-thumb .file-icon .icon { width: 100%; height: 100%; }
+.list-thumb.file-thumb { display: grid; place-items: center; color: var(--accent); }
+.list-thumb.file-thumb .icon { width: 22px; height: 22px; }

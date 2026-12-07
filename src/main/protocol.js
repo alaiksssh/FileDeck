@@ -15,6 +15,28 @@ const TYPES = {
 };
 const CHUNK = 1024 * 1024;
 
+// Since 1.6.0 the library holds any file, written by anyone: a web page, an SVG or a script downloaded
+// once must never run as part of FileDeck's page (or HubStation's, for a phone). Any file that is
+// neither a video nor a picture goes out as plain text (what can be read in the page), as sound, or
+// as bytes to download; and every file of the library carries a sandbox that forbids scripts even when
+// opened alone.
+const TEXT_FILES = new Set(['.txt', '.md', '.log', '.nfo', '.srt', '.ass', '.vtt', '.sub', '.csv', '.json', '.xml', '.yml',
+  '.yaml', '.toml', '.ini', '.cfg']);
+const SOUND_FILES = new Set(['.m4a', '.mp3', '.ogg', '.opus', '.wav', '.flac', '.aac']);
+
+/** The headers a file of the library is served with: `clip` is that of the library (kind, path). */
+function libraryHeaders(clip) {
+  const headers = { 'Content-Security-Policy': "sandbox; default-src 'none'", 'X-Content-Type-Options': 'nosniff' };
+  if (clip.kind !== 'file') return headers;
+  const extension = path.extname(clip.path).toLowerCase();
+  if (TEXT_FILES.has(extension)) headers['Content-Type'] = 'text/plain; charset=utf-8';
+  else if (!SOUND_FILES.has(extension)) {
+    headers['Content-Type'] = 'application/octet-stream';
+    headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(clip.path))}`;
+  }
+  return headers;
+}
+
 function parseRange(header, size) {
   const match = /^bytes=(\d*)-(\d*)$/.exec(header || '');
   if (!match || (!match[1] && !match[2])) return null;
@@ -102,6 +124,9 @@ function createHandler({ library, derived, privacy, music }) {
         // A locked file, or its thumbnail, only once the PIN is typed.
         if (privacy && !privacy.allows(clip)) return new Response(null, { status: 404 });
         file = await fileOf(kind, clip, { library, derived }, index);
+        const response = await serveFile(file, request.headers.get('range'));
+        if (kind === 'media') for (const [name, value] of Object.entries(libraryHeaders(clip))) response.headers.set(name, value);
+        return response;
       } else {
         file = path.join(source, decodeURIComponent(url.pathname === '/' ? '/ui/index.html' : url.pathname));
         if (kind === 'music') {
@@ -119,4 +144,4 @@ function createHandler({ library, derived, privacy, music }) {
   };
 }
 
-module.exports = { createHandler, parseRange, serveFile, fileOf };
+module.exports = { createHandler, parseRange, serveFile, fileOf, libraryHeaders };

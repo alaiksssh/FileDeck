@@ -1,8 +1,8 @@
 // "A new version is available": the same kind of window as "what's new", once per session as soon as
 // a newer version is found, and again from the status bar. Nothing is downloaded before "Télécharger".
 // While it downloads, a bar shows how far it is; "Installer et redémarrer" then waits for the end, and
-// MediaDeck closes by itself to install it.
-// Closed, the update waits at the bottom right; once downloaded, it goes in by itself when MediaDeck
+// FileDeck closes by itself to install it.
+// Closed, the update waits at the bottom right; once downloaded, it goes in by itself when FileDeck
 // is closed.
 import { h, icon, button, call, toast } from './dom.js';
 import { t, language } from './i18n.js';
@@ -124,7 +124,7 @@ export function openUpdate(app) {
         // The app first looks for a newer version, for a few seconds: no second click meanwhile.
         install.disabled = true;
         const value = await askInstall();
-        // Installing now: MediaDeck is about to close.
+        // Installing now: FileDeck is about to close.
         if (value === true) dialog.close();
         else if (install.isConnected) install.disabled = false;
       },

@@ -1,31 +1,27 @@
-// Access from a phone: a small web server that the user turns on in the settings. A phone opens
-// http://<address of the PC>:<port> in its browser, types once the pairing code shown on the PC,
-// and keeps a token in a cookie. Everything else needs that token.
-//
-// Only requests from a private network are answered: the home network, or Tailscale (100.64.0.0/10)
-// to reach the PC from outside. A port opened on the box would expose the library to anyone, so a
-// public address gets nothing, not even the pairing page.
+// Access from a phone, through HubStation (since 1.5.0). HubStation is the one door of the phone:
+// it pairs the phone, then relays the requests of FileDeck's phone page to this server, which
+// listens on 127.0.0.1 only. While FileDeck runs, a "link" file in HubStation's data gives the port
+// and a key made at each start; every request must carry that key (x-hub-key), so neither the
+// network nor a web page open on this PC can reach the library. HubStation names the phone in
+// x-hub-device.
 //
 // Each phone has its own lock: typing the PIN on the PC does not open what is locked on the phone,
 // nor the other way round. Locking on the PC locks the phones too, and a phone left alone locks
 // itself after a while (phones get lost).
 const http = require('node:http');
-const os = require('node:os');
+const fs = require('node:fs');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { randomBytes, randomInt, createHash, timingSafeEqual } = require('node:crypto');
-const { serveFile, fileOf } = require('./protocol');
+const { randomBytes, timingSafeEqual } = require('node:crypto');
+const { serveFile, fileOf, libraryHeaders } = require('./protocol');
 
-const DEFAULT_PORT = 47811;
-// The old name of the app, kept so that phones paired before the rename stay paired.
-const COOKIE = 'mediashelf';
-const COOKIE_DAYS = 400; // The longest a browser keeps a cookie.
-const CODE_TRIES = 5; // Wrong pairing codes before the code changes.
+const DEFAULT_PORT = 47811; // Taken by another program: any free port, the link file says which.
+const LINK_ID = 'filedeck';
 const IDLE_LOCK = 15 * 60e3;
-const SEEN_EVERY = 60e3; // How often the last visit of a phone is written down.
 const BODY_LIMIT = 64 * 1024;
-const MAX_DEVICES = 20;
-const PING_EVERY = 25e3; // Keeps the stream of changes open through phones and proxies.
+const PING_EVERY = 25e3; // Keeps the stream of changes open through HubStation and the phone.
+const LINK_CHECK = 30e3; // HubStation installed while FileDeck runs: the link is written within this.
+const DEVICE = /^[0-9a-f]{16}$/;
 
 // What the phone page may load: its own files, the shared modules and the icons. Paths are relative
 // to src/.
@@ -36,50 +32,28 @@ const PAGE_POLICY = "default-src 'self'; img-src 'self' data: blob:; media-src '
 
 // What a phone may change of a file. The rest of a patch (the montage, the chosen picture) is the
 // editor's, on the PC.
-const PATCH_KEYS = ['favorite', 'seen', 'title', 'category', 'addTag', 'addTags', 'removeTag', 'removeTags', 'hidden', 'locked'];
+const PATCH_KEYS = ['favorite', 'seen', 'title', 'category', 'addTag', 'addTags', 'removeTag', 'removeTags', 'locked', 'resume'];
 // What the phone page receives of each file.
 const CLIP_KEYS = ['id', 'key', 'kind', 'name', 'ext', 'dir', 'root', 'size', 'date', 'mtime', 'duration', 'width', 'height',
-  'codec', 'busy', 'broken', 'play', 'favorite', 'title', 'category', 'tags', 'isNew', 'thumb', 'hidden', 'inHidden', 'locked', 'inLocked'];
+  'codec', 'busy', 'broken', 'play', 'favorite', 'title', 'category', 'tags', 'isNew', 'thumb', 'locked', 'inLocked',
+  // The viewer of the page, as on the PC: the marks of the editor on the seek bar, and where it stopped.
+  'moments', 'resume', 'fps'];
 
-const hashOf = (token) => createHash('sha256').update(token).digest();
 const sameText = (a, b) => {
   const x = Buffer.from(String(a));
   const y = Buffer.from(String(b));
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-/** Whether `ip` (as Node gives it) belongs to a private network: home, link, loopback or Tailscale. */
-function isPrivate(ip) {
-  const text = String(ip || '').toLowerCase();
-  const v4 = text.replace(/^::ffff:/, '');
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v4)) {
-    const [a, b] = v4.split('.').map(Number);
-    return a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
-      || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127);
-  }
-  return text === '::1' || /^f[cd][0-9a-f]{2}:/.test(text) || /^fe[89ab][0-9a-f]:/.test(text);
-}
-
-/** The kind of phone, from its browser's description, to name it in the settings. */
-function deviceKind(agent = '') {
-  if (/iPhone/i.test(agent)) return 'iphone';
-  if (/iPad/i.test(agent)) return 'ipad';
-  if (/Android/i.test(agent)) return 'android';
-  return 'other';
-}
-
-/** The addresses a phone can use to reach this PC, home network first, then Tailscale. */
-function addresses(port, interfaces = os.networkInterfaces()) {
-  const found = [];
-  for (const [name, list] of Object.entries(interfaces)) {
-    for (const item of list || []) {
-      if (item.family !== 'IPv4' && item.family !== 4) continue;
-      if (item.internal || !isPrivate(item.address) || item.address.startsWith('169.254.')) continue;
-      const tailscale = /^100\./.test(item.address);
-      found.push({ name, url: `http://${item.address}:${port}`, tailscale });
-    }
-  }
-  return found.sort((a, b) => Number(a.tailscale) - Number(b.tailscale));
+/**
+ * HubStation's links folder: the check's own, or the one in the user's app data. A check run with
+ * data of its own and no folder of its own links nowhere: it would take the place of the user's
+ * running FileDeck in HubStation.
+ */
+function linksDir() {
+  if (process.env.HUBSTATION_LINKS) return process.env.HUBSTATION_LINKS;
+  if (process.env.FILEDECK_DATA) return '';
+  return path.join(process.env.APPDATA || '', 'HubStation', 'links');
 }
 
 class Remote {
@@ -88,58 +62,87 @@ class Remote {
    * `actions` holds what the PC does too: update, rename, trash, moveFiles, the folders, categories
    * and tags, playable. `onChange` tells the PC that the settings of this access changed.
    */
-  constructor({ settings, library, derived, privacy, state, actions, language, t, onChange = () => {}, listen = null, now = Date.now }) {
-    Object.assign(this, { settings, library, derived, privacy, state, actions, language, t, onChange, now });
-    this.listen = listen || ((server, port) => new Promise((resolve, reject) => {
-      server.once('error', reject);
-      // MEDIADECK_REMOTE_HOST keeps a check run on this PC only: no port opened to the network.
-      server.listen(port, process.env.MEDIADECK_REMOTE_HOST || '0.0.0.0', () => {
-        server.off('error', reject);
-        resolve();
-      });
-    }));
+  constructor({ settings, library, derived, privacy, state, actions, language, t, version = '', onChange = () => {}, links = linksDir(), port = DEFAULT_PORT, now = Date.now }) {
+    Object.assign(this, { settings, library, derived, privacy, state, actions, language, t, version, onChange, links, now });
+    this.wantedPort = port;
     this.server = null;
+    this.port = 0;
     this.error = '';
+    // A new key at each start: a link file left by a crash opens nothing once FileDeck runs again.
+    this.key = randomBytes(32).toString('base64url');
+    this.linked = false;
     this.sessions = new Map(); // Device id -> { unlocked, touched }.
     this.streams = new Set(); // { res, device } of the open streams of changes.
-    this.tries = 0;
-    this.code = '';
-    this.newCode();
     this.changeTimer = null;
     this.ping = null;
+    this.linkTimer = null;
   }
 
-  get data() {
-    const { data } = this.settings;
-    data.remote ||= {};
-    data.remote.devices ||= [];
-    if (!Number.isInteger(data.remote.port)) data.remote.port = DEFAULT_PORT;
-    return data.remote;
+  get linkFile() {
+    return path.join(this.links, `${LINK_ID}.json`);
   }
 
-  /** What the settings of the PC show. The tokens never leave this file. */
+  /** What the settings of the PC show. */
   view() {
-    const { on, port, devices } = this.data;
-    return {
-      on: Boolean(on),
-      running: Boolean(this.server),
-      port,
-      error: this.error,
-      code: this.code,
-      addresses: this.server ? addresses(port) : [],
-      devices: devices.map(({ id, kind, added, seen }) => ({ id, kind, added, seen })),
-    };
+    return { running: Boolean(this.server), linked: this.linked, error: this.error };
   }
 
-  /** A new pairing code: after each pairing, after too many wrong ones, or when the user asks. */
-  newCode() {
-    this.code = String(randomInt(0, 1e6)).padStart(6, '0');
-    this.tries = 0;
+  /**
+   * Writes the link for HubStation, if HubStation is on this PC (its data folder exists): FileDeck
+   * alone creates nothing in another app's folder.
+   */
+  writeLink() {
+    if (!this.server || !this.links) return;
+    let ready = fs.existsSync(this.links);
+    try {
+      if (!ready && fs.existsSync(path.dirname(this.links))) {
+        fs.mkdirSync(this.links, { recursive: true });
+        ready = true;
+      }
+    } catch (error) {
+      console.error('Cannot make the HubStation links folder:', error.message);
+    }
+    if (!ready) {
+      if (this.linked) this.onChange();
+      this.linked = false;
+      return;
+    }
+    const data = JSON.stringify({ id: LINK_ID, name: 'FileDeck', version: this.version, port: this.port, key: this.key, pid: process.pid, exe: process.execPath });
+    try {
+      let current = '';
+      try {
+        current = fs.readFileSync(this.linkFile, 'utf8');
+      } catch {
+        // Not written yet.
+      }
+      if (current !== data) {
+        fs.writeFileSync(`${this.linkFile}.tmp`, data);
+        fs.renameSync(`${this.linkFile}.tmp`, this.linkFile);
+      }
+      if (!this.linked) {
+        this.linked = true;
+        this.onChange();
+      }
+    } catch (error) {
+      console.error('Cannot write the HubStation link:', error.message);
+    }
   }
 
-  /** Starts the server if the settings say so. A taken port is shown in the settings. */
+  /** Removes the link, if it is still this run's (another FileDeck may have written its own). */
+  removeLink() {
+    if (!this.links) return;
+    try {
+      const data = JSON.parse(fs.readFileSync(this.linkFile, 'utf8'));
+      if (data.pid === process.pid) fs.rmSync(this.linkFile, { force: true });
+    } catch {
+      // No link, or not readable: nothing to remove.
+    }
+    this.linked = false;
+  }
+
+  /** Starts the server on 127.0.0.1, on the usual port or any free one. */
   async start() {
-    if (this.server || !this.data.on) return;
+    if (this.server) return;
     const server = http.createServer((req, res) => {
       this.handle(req, res).catch((error) => {
         console.error('Remote request failed:', error.message);
@@ -149,21 +152,37 @@ class Remote {
     });
     // Phones keep connections open; they must not hold the app when it quits.
     server.keepAliveTimeout = 10e3;
+    const listen = (port) => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
     try {
-      await this.listen(server, this.data.port);
+      await listen(this.wantedPort).catch((error) => {
+        if (error.code !== 'EADDRINUSE') throw error;
+        return listen(0);
+      });
       this.server = server;
+      this.port = server.address().port;
       this.error = '';
       this.ping = setInterval(() => this.broadcast('ping'), PING_EVERY);
       this.ping.unref?.();
+      this.writeLink();
+      this.linkTimer = setInterval(() => this.writeLink(), LINK_CHECK);
+      this.linkTimer.unref?.();
     } catch (error) {
-      this.error = error.code === 'EADDRINUSE' ? this.t('remote.portTaken', { port: this.data.port }) : error.message;
+      this.error = error.message;
       server.close();
     }
   }
 
   async stop() {
     clearInterval(this.ping);
+    clearInterval(this.linkTimer);
     this.ping = null;
+    this.removeLink();
     for (const { res } of this.streams) res.end();
     this.streams.clear();
     const { server } = this;
@@ -173,34 +192,6 @@ class Remote {
       server.close(() => resolve());
       server.closeAllConnections?.();
     });
-  }
-
-  /** On or off, from the settings of the PC. */
-  async setOn(on) {
-    this.data.on = Boolean(on);
-    this.settings.save();
-    if (on) {
-      this.newCode();
-      await this.start();
-    } else {
-      await this.stop();
-      this.sessions.clear();
-      this.error = '';
-    }
-    this.onChange();
-  }
-
-  /** A phone that may no longer come in: its token stops working at once. */
-  forget(id) {
-    this.data.devices = this.data.devices.filter((device) => device.id !== id);
-    this.sessions.delete(id);
-    for (const stream of [...this.streams]) {
-      if (stream.device !== id) continue;
-      stream.res.end();
-      this.streams.delete(stream);
-    }
-    this.settings.save();
-    this.onChange();
   }
 
   /** The PC was locked: every phone is locked too. */
@@ -226,18 +217,12 @@ class Remote {
     }
   }
 
-  /** The phone behind a request, from its cookie, or null. */
+  /** The phone behind a request, as HubStation names it, or null for a request without the key. */
   deviceOf(req) {
-    const cookie = String(req.headers.cookie || '').split(';').map((part) => part.trim())
-      .find((part) => part.startsWith(`${COOKIE}=`));
-    if (!cookie) return null;
-    const token = cookie.slice(COOKIE.length + 1);
-    if (!/^[\w-]{20,100}$/.test(token)) return null;
-    const hash = hashOf(token);
-    return this.data.devices.find((device) => {
-      const kept = Buffer.from(device.hash || '', 'hex');
-      return kept.length === hash.length && timingSafeEqual(kept, hash);
-    }) || null;
+    const key = req.headers['x-hub-key'];
+    if (typeof key !== 'string' || !sameText(key, this.key)) return null;
+    const id = String(req.headers['x-hub-device'] || '');
+    return DEVICE.test(id) ? { id } : null;
   }
 
   /** The lock of a phone. It locks itself once left alone for a while. */
@@ -250,37 +235,7 @@ class Remote {
     if (this.now() - session.touched > IDLE_LOCK) session.unlocked = false;
     session.touched = this.now();
     if (!this.privacy.hasPin()) session.unlocked = false;
-    if (this.now() - (device.seen || 0) > SEEN_EVERY) {
-      device.seen = this.now();
-      this.settings.save();
-    }
     return session;
-  }
-
-  /** Pairs a phone with the code shown on the PC. Returns its token. */
-  pair(code, agent) {
-    if (!/^\d{6}$/.test(String(code)) || !sameText(code, this.code)) {
-      this.tries += 1;
-      if (this.tries >= CODE_TRIES) {
-        this.newCode();
-        this.onChange();
-      }
-      throw new Error(this.t('remote.wrongCode'));
-    }
-    const token = randomBytes(32).toString('base64url');
-    const device = {
-      id: randomBytes(8).toString('hex'),
-      kind: deviceKind(agent),
-      hash: hashOf(token).toString('hex'),
-      added: this.now(),
-      seen: this.now(),
-    };
-    // The oldest phones go first when there are too many.
-    this.data.devices = [...this.data.devices, device].slice(-MAX_DEVICES);
-    this.newCode();
-    this.settings.save();
-    this.onChange();
-    return token;
   }
 
   /** What the phone page shows: the state of the PC as this phone may see it, trimmed. */
@@ -337,7 +292,6 @@ class Remote {
       case 'setFolderPrivacy': {
         const change = body.change || {};
         privacy.setFolder(this.allowedDir(body.dir, session), {
-          hidden: typeof change.hidden === 'boolean' ? change.hidden : undefined,
           locked: typeof change.locked === 'boolean' ? change.locked : undefined,
         }, session.unlocked);
         return actions.changed();
@@ -361,10 +315,8 @@ class Remote {
         return actions.playable(id, body.force === true, (share) => this.broadcast('playProgress', { id, share }, device.id));
       }
       case 'cancelPlayable': return actions.cancelPlayable(this.allowedIds([body.id], session)[0]);
-      // The phone leaves: its token stops working.
-      case 'unpair':
-        this.forget(device.id);
-        return true;
+      // On the PC's own screen: for a browser on this PC, or to have it ready there.
+      case 'openOnPc': return actions.openOutside(this.allowedIds([body.id], session)[0], session.unlocked);
       default: throw new Error(this.t('main.denied'));
     }
   }
@@ -409,8 +361,10 @@ class Remote {
   async handle(req, res) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    if (!isPrivate(req.socket.remoteAddress)) {
-      req.socket.destroy();
+    // Only HubStation, with this run's key, gets anything: not even the page.
+    const device = this.deviceOf(req);
+    if (!device) {
+      this.json(res, 403, { error: this.t('main.denied') });
       return;
     }
     const url = new URL(req.url, 'http://phone');
@@ -418,7 +372,7 @@ class Remote {
     const source = path.join(__dirname, '..');
 
     if (req.method === 'GET' || req.method === 'HEAD') {
-      // The page, and what it loads: open to all of the private network, it holds nothing of the library.
+      // The page, and what it loads: it holds nothing of the library.
       if (url.pathname === '/' || url.pathname === '/index.html') {
         return this.send(req, res, await serveFile(path.join(source, 'ui/remote/index.html')), {
           'Content-Security-Policy': PAGE_POLICY, 'Cache-Control': 'no-cache',
@@ -439,31 +393,18 @@ class Remote {
       }
     }
 
-    // The language and colours of the page, and whether this phone is paired: nothing of the library.
+    // The language and colours of the page.
     if (url.pathname === '/api/hello' && req.method === 'GET') {
       const { theme, accent } = this.settings.data;
-      return this.json(res, 200, { value: { language: this.language(), theme, accent, paired: Boolean(this.deviceOf(req)) } });
+      return this.json(res, 200, { value: { language: this.language(), theme, accent, paired: true } });
     }
 
-    if (url.pathname === '/api/pair' && req.method === 'POST') {
-      if (req.headers['x-shelf'] !== '1') return this.json(res, 403, { error: this.t('main.denied') });
-      try {
-        const { code } = await this.readBody(req);
-        const token = this.pair(code, req.headers['user-agent']);
-        return this.json(res, 200, { value: true }, {
-          'Set-Cookie': `${COOKIE}=${token}; Path=/; Max-Age=${COOKIE_DAYS * 86400}; HttpOnly; SameSite=Strict`,
-        });
-      } catch (error) {
-        return this.json(res, 200, { error: error.message });
-      }
-    }
-
-    const device = this.deviceOf(req);
-    if (!device) return this.json(res, 401, { error: this.t('remote.notPaired') });
     const session = this.sessionOf(device);
 
     // The files, by id only, as the page of the PC gets them.
-    if ((req.method === 'GET' || req.method === 'HEAD') && ['media', 'thumb', 'play'].includes(parts[0]) && parts.length === 2) {
+    // `strip/<id>/<n>`: a picture of the video at a point, shown over the seek bar of the viewer.
+    const fileRoute = ['media', 'thumb', 'play'].includes(parts[0]) ? parts.length === 2 : parts[0] === 'strip' && parts.length === 3;
+    if ((req.method === 'GET' || req.method === 'HEAD') && fileRoute) {
       let clip;
       try {
         clip = this.library.get(parts[1]);
@@ -471,10 +412,12 @@ class Remote {
         return this.json(res, 404, { error: 'Not found' });
       }
       if (!this.privacy.allows(clip, session.unlocked)) return this.json(res, 404, { error: 'Not found' });
-      const file = await fileOf(parts[0], clip, this).catch(() => null);
+      const file = await fileOf(parts[0], clip, this, parts[2]).catch(() => null);
       if (!file) return this.json(res, 404, { error: 'Not found' });
-      // A thumbnail's address changes with the file and with the picture chosen: it can be kept.
-      const headers = parts[0] === 'thumb' ? { 'Cache-Control': 'private, max-age=86400' } : {};
+      // A thumbnail's address changes with the file and with the picture chosen: it can be kept. The file
+      // itself never runs as a page here (protocol.js libraryHeaders).
+      const headers = ['thumb', 'strip'].includes(parts[0]) ? { 'Cache-Control': 'private, max-age=86400' } : {};
+      if (parts[0] === 'media') Object.assign(headers, libraryHeaders(clip));
       return this.send(req, res, await serveFile(file, req.headers.range), headers);
     }
 
@@ -506,4 +449,4 @@ class Remote {
   }
 }
 
-module.exports = { Remote, isPrivate, deviceKind, addresses, DEFAULT_PORT, PATCH_KEYS };
+module.exports = { Remote, linksDir, DEFAULT_PORT, PATCH_KEYS };

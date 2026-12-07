@@ -1,9 +1,9 @@
-// Sorting files from the phone: favourites, a category, tags, another folder, hidden or locked, the
+// Sorting files from the phone: favourites, a category, tags, another folder, locked, the
 // Recycle Bin. The same sheets serve one file in the viewer and a selection in the grid. Every change
 // goes through the PC (remote.js), which checks it as the window's would be.
 import { t, h, icon, act, api, openSheet, row, askText, confirmAction, toast, baseName, samePath, button, shown } from './kit.js';
-import { categoryLook, tagColor } from '/shared/looks.mjs';
-import { pinCells } from '/shared/pinCells.mjs';
+import { categoryLook, tagColor } from '../../shared/looks.mjs';
+import { pinCells } from '../../shared/pinCells.mjs';
 
 /** `app` gives the state (app.raw, app.clip) and reads it again after a change (app.refresh). */
 export function createOrganizer(app) {
@@ -138,7 +138,7 @@ export function createOrganizer(app) {
             },
           }),
           ...children.map((child) => row({
-            icon: child.locked ? 'lock' : child.hidden ? 'eyeSlash' : 'folder',
+            icon: child.locked ? 'lock' : 'folder',
             label: child.name,
             after: child.children.length ? icon('next') : null,
             onClick: () => {
@@ -209,12 +209,39 @@ export function createOrganizer(app) {
     await done();
   }
 
-  /** The other actions on files: name, hide, lock, download, the Recycle Bin. */
+  /** The name of the file on the disk. */
+  async function rename(clip) {
+    const name = await askText({ title: t('lib.renameFile'), label: t('phone.name'), value: clip.name, action: t('common.rename') });
+    if (name && name !== clip.name) {
+      await act('rename', { id: clip.id, name });
+      await done();
+    }
+  }
+
+  async function setLocked(ids, on) {
+    const { ok } = await update(ids, { locked: on });
+    if (ok && on) toast(t('phone.lockedToast', { count: ids.length }));
+  }
+
+  /** The file itself, saved on this device by the browser. */
+  function download(clip) {
+    const link = h('a', { href: `media/${clip.id}?${clip.key}`, download: `${clip.name}.${clip.ext}`, hidden: true });
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  /** The file opened on the PC, in its Windows program, for the person in front of it. */
+  async function openOnPc(clip) {
+    const { ok } = await act('openOnPc', { id: clip.id });
+    if (ok) toast(t('phone.openedOnPc'));
+  }
+
+  /** The other actions on files: name, download, open on the PC, lock, the Recycle Bin. */
   function more(ids, { onGone } = {}) {
     const clips = clipsOf(ids);
     if (!clips.length) return;
     const single = clips.length === 1 ? clips[0] : null;
-    const hidden = clips.every((clip) => clip.hidden);
     const locked = clips.every((clip) => clip.locked);
     const sheet = openSheet({ title: single ? single.title || single.name : t('lib.selected', { count: clips.length }) });
     const then = (fn) => () => {
@@ -222,44 +249,24 @@ export function createOrganizer(app) {
       fn();
     };
     sheet.body.append(...shown(
-      single && row({
-        icon: 'pencil',
-        label: t('lib.renameFile'),
-        onClick: then(async () => {
-          const name = await askText({ title: t('lib.renameFile'), label: t('phone.name'), value: single.name, action: t('common.rename') });
-          if (name && name !== single.name) {
-            await act('rename', { id: single.id, name });
-            await done();
-          }
-        }),
-      }),
-      row({
-        icon: hidden ? 'eye' : 'eyeSlash',
-        label: hidden ? t('privacy.unhide') : t('privacy.hide'),
-        onClick: then(async () => {
-          const { ok } = await update(ids, { hidden: !hidden });
-          if (ok && !hidden) toast(t('phone.hiddenToast', { count: ids.length }));
-        }),
-      }),
+      single && row({ icon: 'pencil', label: t('lib.renameFile'), onClick: then(() => rename(single)) }),
+      single && h('a', {
+        class: 'row',
+        href: `media/${single.id}?${single.key}`,
+        download: `${single.name}.${single.ext}`,
+        onClick: () => sheet.close(),
+      }, icon('download'), h('span', { class: 'row-label' }, t('phone.downloadHere'))),
+      single && row({ icon: 'openWith', label: t('phone.openOnPc'), onClick: then(() => openOnPc(single)) }),
       app.raw.privacy?.pin && row({
         icon: locked ? 'lockOpen' : 'lock',
         label: locked ? t('privacy.unlockItem') : t('privacy.lockItem'),
-        onClick: then(async () => {
-          const { ok } = await update(ids, { locked: !locked });
-          if (ok && !locked) toast(t('phone.lockedToast', { count: ids.length }));
-        }),
+        onClick: then(() => setLocked(ids, !locked)),
       }),
-      single && h('a', {
-        class: 'row',
-        href: `/media/${single.id}?${single.key}`,
-        download: `${single.name}.${single.ext}`,
-        onClick: () => sheet.close(),
-      }, icon('download'), h('span', { class: 'row-label' }, t('phone.download'))),
       row({ icon: 'trash', label: t('lib.trash'), class: 'danger', onClick: then(() => trash(ids, onGone)) }),
     ));
   }
 
-  /** A folder: a folder in it, its name, hidden or locked. */
+  /** A folder: a folder in it, its name, locked. */
   function folderMenu(node, { isRoot, onRenamed }) {
     const sheet = openSheet({ title: node.name || baseName(node.path) });
     const then = (fn) => () => {
@@ -295,11 +302,6 @@ export function createOrganizer(app) {
           await done();
           if (ok) onRenamed?.(value);
         }),
-      }),
-      !isRoot && row({
-        icon: node.hidden ? 'eye' : 'eyeSlash',
-        label: node.hidden ? t('privacy.unhideFolder') : t('privacy.hideFolder'),
-        onClick: then(() => privacy({ hidden: !node.hidden })),
       }),
       !isRoot && app.raw.privacy?.pin && row({
         icon: node.locked ? 'lockOpen' : 'lock',
@@ -399,7 +401,8 @@ export function createOrganizer(app) {
       h('div', { class: 'sheet-actions' },
         button({ label: t('common.cancel'), onClick: () => sheet.close() }),
         h('button', { type: 'submit', class: 'btn primary' }, t('privacy.unlock')))));
-      setTimeout(() => input.focus(), 50);
+      // At once, inside the tap that asked for it: an iPhone opens its keypad only then.
+      input.focus();
     });
   }
 
@@ -409,5 +412,7 @@ export function createOrganizer(app) {
     toast(t('privacy.lockedAgain'));
   }
 
-  return { favorite, category, tags, move, more, folderMenu, labelMenu, newLabel, unlock, lock };
+  return {
+    favorite, category, tags, move, more, rename, setLocked, download, openOnPc, trash, folderMenu, labelMenu, newLabel, unlock, lock,
+  };
 }

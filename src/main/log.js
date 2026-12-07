@@ -4,8 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const util = require('node:util');
 
-const NAME = 'mediadeck.log';
-const OLD_NAME = 'mediadeck.old.log';
+const NAME = 'filedeck.log';
+const OLD_NAME = 'filedeck.old.log';
 // Past this size the file becomes the old log and a new one starts, so the two never pass 4 MB.
 const MAX_BYTES = 2 * 1024 * 1024;
 

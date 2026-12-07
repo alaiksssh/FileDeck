@@ -1,11 +1,11 @@
-// Videos and pictures dropped on the window from the Explorer. A dropped file is copied into a folder
+// Files dropped on the window from the Explorer. A dropped file is copied into a folder
 // of the library: the original stays where it was. A file that is already in the library is not
 // copied again; it only takes the category, tags or favourite it was dropped on.
 const fs = require('node:fs');
 const path = require('node:path');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
-const { EXTENSIONS, walk, freeName, fingerprint, inside } = require('./library');
+const { walk, freeName, fingerprint, inside, systemFile } = require('./library');
 const { t } = require('./i18n');
 
 const key = (dir) => path.resolve(dir).toLowerCase();
@@ -30,7 +30,7 @@ function mainRoot(clips, { folders, exists = fs.existsSync }) {
   return found || online[0] || null;
 }
 
-/** The media files among the dropped paths, in the order given. A folder gives the files it holds. */
+/** The files among the dropped paths, in the order given. A folder gives the files it holds. */
 async function mediaIn(paths) {
   const files = [];
   for (const file of paths) {
@@ -41,7 +41,7 @@ async function mediaIn(paths) {
       continue; // Gone since the drop.
     }
     if (stat.isDirectory()) files.push(...(await walk(file)).files);
-    else if (stat.isFile() && EXTENSIONS.has(path.extname(file).toLowerCase())) files.push(file);
+    else if (stat.isFile() && !systemFile(path.basename(file))) files.push(file);
   }
   return files.filter((file, i) => files.findIndex((other) => samePath(other, file)) === i);
 }

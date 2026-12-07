@@ -12,9 +12,9 @@ import { startDrag } from './dragDrop.js';
 import { t, language } from './i18n.js';
 import { shuffled } from '/shared/playback.mjs';
 import { Preview } from './preview.js';
-import { listHead, listRow, infoPanel, thumbSrc, viewable } from './clipViews.js';
+import { listHead, listRow, infoPanel, thumbSrc, viewable, usable, kindIcon, kindName } from './clipViews.js';
 import { openPalette } from './palette.js';
-import { hideFiles, lockFiles, setFolder, unlock, lockAgain } from './privacy.js';
+import { lockFiles, setFolder, unlock, lockAgain } from './privacy.js';
 
 /** A video the editor can open: whole, read, and not being written. */
 const editable = (clip) => clip.kind === 'video' && !clip.busy && !clip.broken && Boolean(clip.key);
@@ -50,7 +50,11 @@ const KINDS = {
   any: [t('kind.any'), 'stack', () => true],
   video: [t('kind.video'), 'film', (clip) => clip.kind === 'video'],
   image: [t('kind.image'), 'image', (clip) => clip.kind === 'image'],
+  file: [t('kind.file'), 'file', (clip) => clip.kind === 'file'],
 };
+
+/** The icon of "Ouvrir": play, a picture, or the program of another file. */
+const openIcon = (clip) => ({ video: 'play', image: 'image' })[clip.kind] || 'openWith';
 
 const NO_FILTER = { view: 'all', folder: null, categories: [], tags: [], kind: 'any', query: '' };
 const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -196,7 +200,7 @@ export class Library {
 
     this.root.replaceChildren(
       h('header', { class: 'topbar drag-region' },
-        h('div', { class: 'brand' }, h('img', { src: 'icon.png', alt: '' }), 'MediaDeck', version),
+        h('div', { class: 'brand' }, h('img', { src: 'icon.png', alt: '' }), 'FileDeck', version),
         h('div', { class: 'spacer' }),
         button({ icon: 'search', title: t('palette.button'), class: 'ghost palette-open', onClick: () => openPalette(this.app) }),
         button({ icon: 'drive', title: t('storage.title'), class: 'ghost', onClick: () => openStorage(this.app) }),
@@ -482,7 +486,7 @@ export class Library {
     const state = JSON.stringify([[...tags], filter, categories, categoryLooks, tagColors, tree, [...counts],
       clips.length, categories.map((name) => clips.filter((clip) => clip.category === name).length),
       clips.filter((clip) => clip.isNew).length, clips.filter((clip) => clip.favorite).length,
-      this.app.showHidden, this.app.rawState.privacy, this.hiddenCount()]);
+      this.app.rawState.privacy]);
     if (state === this.railShown) return;
     this.railShown = state;
 
@@ -522,7 +526,7 @@ export class Library {
       const active = filter.folder && lower(filter.folder) === lower(node.path);
       const offline = root && node.online === false;
       folderRows.push(h('button', {
-        class: `folder-node ${active ? 'active' : ''} ${root ? 'root' : ''} ${offline ? 'offline' : ''} ${node.hidden ? 'is-hidden' : ''}`,
+        class: `folder-node ${active ? 'active' : ''} ${root ? 'root' : ''} ${offline ? 'offline' : ''}`,
         style: { '--depth': String(depth) },
         'data-folder': node.path,
         title: `${node.path}\n${t('lib.dropOnFolder')}${root ? '' : `\n${t('lib.dragFolder')}`}`,
@@ -552,7 +556,6 @@ export class Library {
       icon(root ? 'drive' : 'folder'),
       h('span', { class: 'name' }, offline ? t('lib.offline', { name: node.name }) : node.name),
       node.locked && h('span', { class: 'secret', title: t('privacy.lockedBadge') }, icon('lock')),
-      node.hidden && h('span', { class: 'secret', title: t('privacy.hiddenBadge') }, icon('eyeSlash')),
       h('span', { class: 'count' }, String(counts.get(lower(node.path)) || 0))));
       if (open) for (const child of node.children) addRows(child, depth + 1);
     };
@@ -653,31 +656,13 @@ export class Library {
     this.subfolders.replaceChildren(...tiles);
   }
 
-  /** Hidden files and folders the page can see, shown or not. */
-  hiddenCount() {
-    const { clips = [], tree = [] } = this.app.rawState;
-    return clips.filter((clip) => clip.hidden).length + flatten(tree).filter(({ node }) => node.hidden).length;
-  }
-
   /**
-   * "Masqués" shows or hides what was hidden; it is there while something is. The padlock is there
-   * once a PIN exists: closed, it asks for the PIN; open, it locks again.
+   * The padlock is there once a PIN exists: closed, it asks for the PIN; open, it locks again, and
+   * what is locked leaves the page (folders, files, and tags only they carry).
    */
   privacyButtons() {
-    const hidden = this.hiddenCount();
     const { pin, unlocked } = this.app.rawState.privacy || {};
-    const showing = this.app.showHidden;
     return [
-      (hidden > 0 || showing) && h('button', {
-        class: `game hidden-toggle ${showing ? 'active' : ''}`,
-        style: { '--tint': 'var(--dim)' },
-        title: showing ? t('privacy.hideHiddenTitle') : t('privacy.showHiddenTitle'),
-        'aria-pressed': String(showing),
-        onClick: () => this.app.setShowHidden(!showing),
-      },
-      h('span', { class: 'badge-icon' }, icon(showing ? 'eye' : 'eyeSlash')),
-      h('span', { class: 'name' }, t('privacy.hiddenRow')),
-      h('span', { class: 'count' }, String(hidden))),
       pin && h('button', {
         class: `game lock-toggle ${unlocked ? 'active' : ''}`,
         style: { '--tint': 'var(--warn)' },
@@ -704,11 +689,6 @@ export class Library {
         { icon: 'folder', label: t('lib.openFolder'), run: () => call('revealFolder', dir) },
         { icon: 'plus', label: t('folders.new'), run: () => this.newFolder(dir) },
         '-',
-        {
-          icon: node.hidden ? 'eye' : 'eyeSlash',
-          label: node.hidden ? t('privacy.unhideFolder') : t('privacy.hideFolder'),
-          run: () => setFolder(this.app, dir, { hidden: !node.hidden }),
-        },
         {
           icon: node.locked ? 'lockOpen' : 'lock',
           label: node.locked ? t('privacy.unlockFolder') : t('privacy.lockFolder'),
@@ -1045,16 +1025,22 @@ export class Library {
   }
 
   card(clip) {
+    // `shown`: a picture of it can be drawn; `ready`: it can be opened, dragged and sorted.
     const shown = viewable(clip);
+    const ready = usable(clip);
     const video = clip.kind === 'video';
+    const other = clip.kind === 'file';
     let status = null;
     if (clip.busy) status = [t('card.writing'), 'refresh'];
     else if (clip.broken && video) status = [t('card.broken'), 'close'];
-    // Shown only while hidden things are shown, or once the PIN was typed: a badge says so.
-    const secret = clip.hidden || clip.inHidden || clip.locked || clip.inLocked;
+    // Shown only once the PIN was typed: a badge says so.
+    const secret = clip.locked || clip.inLocked;
     const marks = shown && video ? (clip.moments || []).length : 0;
 
-    const thumb = h('div', { class: `thumb ${video ? '' : 'picture'}` },
+    const thumb = h('div', { class: `thumb ${video ? '' : 'picture'} ${other ? 'file-thumb' : ''}` },
+      // Any other file: the icon of its type, as in the Explorer, and its extension.
+      other && h('span', { class: 'file-icon', title: kindName(clip) }, icon(kindIcon(clip))),
+      other && h('span', { class: 'badge length kind' }, (clip.ext || '?').toUpperCase()),
       shown && h('img', {
         src: thumbSrc(clip),
         loading: 'lazy',
@@ -1066,15 +1052,14 @@ export class Library {
         ? h('span', { class: 'badge length' }, format.duration(clip.duration))
         : h('span', { class: 'badge length kind' }, icon('image'), clip.ext.toUpperCase())),
       (status || clip.isNew || secret || marks > 0) && h('span', { class: 'badges' },
-        clip.isNew && shown && h('span', { class: 'badge fresh', title: t('lib.newBadgeTitle') }, icon('sparkle'), t('lib.newBadge')),
+        clip.isNew && ready && h('span', { class: 'badge fresh', title: t('lib.newBadgeTitle') }, icon('sparkle'), t('lib.newBadge')),
         status && h('span', { class: 'badge state' }, icon(status[1]), status[0]),
         (clip.locked || clip.inLocked) && h('span', { class: 'badge secret', title: t('privacy.lockedBadge') }, icon('lock')),
-        (clip.hidden || clip.inHidden) && h('span', { class: 'badge secret', title: t('privacy.hiddenBadge') }, icon('eyeSlash')),
         marks > 0 && h('span', { class: 'badge marks', title: t('lib.marksBadge', { count: marks }) }, icon('flag'), String(marks))),
       // How far the video was watched: the viewer takes it up again there.
       shown && video && clip.resume > 0 && clip.duration > 0 && h('span', { class: 'resume-bar', title: t('lib.resumeAt', { time: format.duration(clip.resume) }) },
         h('span', { style: { width: `${Math.min(100, (clip.resume / clip.duration) * 100)}%` } })),
-      shown && h('button', {
+      ready && h('button', {
         class: `heart ${clip.favorite ? 'on' : ''}`,
         title: t('lib.favorite'),
         tabindex: -1,
@@ -1087,11 +1072,11 @@ export class Library {
     if (shown && video) this.keepPreview(clip, thumb);
 
     const el = h('article', {
-      class: `card ${clip.hidden || clip.inHidden ? 'is-hidden' : ''}`,
+      class: 'card',
       tabindex: 0,
       'data-id': clip.id,
       'aria-label': format.title(clip),
-      ...this.clipHandlers(clip, shown),
+      ...this.clipHandlers(clip, ready),
       onPointerenter: () => shown && video && this.startPreview(clip, thumb),
       // A card that was rebuilt still gets this event, while its preview plays on in the new one.
       onPointerleave: (event) => event.currentTarget.isConnected && this.stopPreview(),
@@ -1123,7 +1108,7 @@ export class Library {
         startDrag(event, {
           payload: ids,
           label: ids.length > 1 ? t('lib.fileCount', { count: ids.length }) : format.title(clip),
-          symbol: clip.kind === 'image' ? 'image' : 'film',
+          symbol: kindIcon(clip),
           accepts: CLIP_TARGETS,
           onDrop: (dragged, target) => this.dropClips(dragged, target),
           // Out of the window: a file drag, to drop the files into another program or the Explorer.
@@ -1138,7 +1123,7 @@ export class Library {
 
   /** A row of the list view. */
   rowFor(clip) {
-    const row = listRow(this, clip, this.clipHandlers(clip, viewable(clip)));
+    const row = listRow(this, clip, this.clipHandlers(clip, usable(clip)));
     this.cards.set(clip.id, row);
     return row;
   }
@@ -1313,7 +1298,7 @@ export class Library {
     const one = clips.length === 1;
     this.bar.replaceChildren(...[
       h('b', {}, t('lib.selected', { count: clips.length })),
-      one && viewable(clips[0]) && button({ icon: clips[0].kind === 'image' ? 'image' : 'play', label: t('lib.open'), class: 'primary', onClick: () => this.open(clips[0].id) }),
+      one && usable(clips[0]) && button({ icon: openIcon(clips[0]), label: t('lib.open'), class: 'primary', onClick: () => this.open(clips[0].id) }),
       button({
         icon: clips.every((c) => c.favorite) ? 'heartOn' : 'heart',
         title: t('lib.favorite'),
@@ -1350,7 +1335,7 @@ export class Library {
       ...place,
       title: one ? format.title(clip) : t('lib.fileCount', { count: clips.length }),
       items: [
-        one && viewable(clip) && { icon: clip.kind === 'image' ? 'image' : 'play', label: t('lib.open'), hint: t('key.enter'), run: () => this.open(clip.id) },
+        one && usable(clip) && { icon: openIcon(clip), label: clip.kind === 'file' ? t('lib.openWith') : t('lib.open'), hint: t('key.enter'), run: () => this.open(clip.id) },
         one && editable(clip) && { icon: 'scissors', label: t('lib.edit'), hint: hintOf('edit'), run: () => this.edit(clip.id) },
         {
           icon: 'heart',
@@ -1390,11 +1375,6 @@ export class Library {
           run: () => this.markSeen(clips),
         },
         '-',
-        {
-          icon: clips.every((c) => c.hidden) ? 'eye' : 'eyeSlash',
-          label: clips.every((c) => c.hidden) ? t('privacy.unhide') : t('privacy.hide'),
-          run: () => hideFiles(clips, !clips.every((c) => c.hidden)),
-        },
         {
           icon: clips.every((c) => c.locked) ? 'lockOpen' : 'lock',
           label: clips.every((c) => c.locked) ? t('privacy.unlockItem') : t('privacy.lockItem'),

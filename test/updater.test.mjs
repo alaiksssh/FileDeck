@@ -12,14 +12,14 @@ const { updatesEnabled, updaterFolder, updateInstalling, startBlocked } = requir
 test('updates are looked for by an installed app only, never during a check', () => {
   assert.equal(updatesEnabled({ packaged: true, env: {} }), true);
   assert.equal(updatesEnabled({ packaged: false, env: {} }), false, 'run from the sources');
-  assert.equal(updatesEnabled({ packaged: true, env: { MEDIADECK_DATA: 'C:\temp\check' } }), false, 'a check with its own data');
-  assert.equal(updatesEnabled({ packaged: true, env: { MEDIADECK_UPDATES: 'off' } }), false);
+  assert.equal(updatesEnabled({ packaged: true, env: { FILEDECK_DATA: 'C:\temp\check' } }), false, 'a check with its own data');
+  assert.equal(updatesEnabled({ packaged: true, env: { FILEDECK_UPDATES: 'off' } }), false);
 });
 
 test('the folder of downloaded updates is the one named in app-update.yml', () => {
-  const resources = fs.mkdtempSync(path.join(os.tmpdir(), 'mediadeck-updater-'));
+  const resources = fs.mkdtempSync(path.join(os.tmpdir(), 'filedeck-updater-'));
   try {
-    assert.equal(path.basename(updaterFolder(resources)), 'mediadeck-updater', 'without the file');
+    assert.equal(path.basename(updaterFolder(resources)), 'filedeck-updater', 'without the file');
     fs.writeFileSync(path.join(resources, 'app-update.yml'), 'provider: github\r\nupdaterCacheDirName: other-updater\r\n');
     assert.equal(path.basename(updaterFolder(resources)), 'other-updater');
   } finally {
@@ -28,15 +28,15 @@ test('the folder of downloaded updates is the one named in app-update.yml', () =
 });
 
 test('an update counts as installing only while its installer runs', { skip: process.platform !== 'win32' }, async () => {
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mediadeck-updater-'));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'filedeck-updater-'));
   const pending = path.join(folder, 'pending');
   try {
     assert.equal(updateInstalling(folder), false, 'nothing downloaded');
     fs.mkdirSync(pending);
     // A small program of Windows stands for the installer: it runs for a few seconds.
-    const installer = path.join(pending, 'MediaDeck-Setup-9.9.9.exe');
+    const installer = path.join(pending, 'FileDeck-Setup-9.9.9.exe');
     fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'PING.EXE'), installer);
-    fs.copyFileSync(installer, path.join(pending, 'temp-MediaDeck-Setup-9.9.9.exe'));
+    fs.copyFileSync(installer, path.join(pending, 'temp-FileDeck-Setup-9.9.9.exe'));
     assert.equal(updateInstalling(folder), false, 'downloaded, not running');
     const run = spawn(installer, ['-n', '4', '127.0.0.1'], { stdio: 'ignore' });
     const ended = new Promise((resolve) => run.on('exit', resolve));
@@ -212,7 +212,7 @@ test('a download that ends during an export waits for the quit', () => {
 });
 
 test('a start during an install gives way, except the one the installer makes at its end', () => {
-  const exe = 'C:\Users\me\AppData\Local\Programs\clipshelf\MediaDeck.exe';
+  const exe = 'C:\Users\me\AppData\Local\Programs\clipshelf\FileDeck.exe';
   const running = () => true;
   assert.equal(startBlocked({ packaged: true, argv: [exe], installing: running }), true, 'opened by hand meanwhile');
   assert.equal(startBlocked({ packaged: true, argv: [exe, '--updated'], installing: running }), false, 'opened by the installer');

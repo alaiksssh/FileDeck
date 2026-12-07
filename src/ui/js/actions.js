@@ -17,6 +17,12 @@ export function createActions(app) {
 
     setTitle: (clip, value) => call('update', [clip.id], { title: value }),
 
+    /** A file that is neither a video nor a picture, in its Windows program; opened, it is no longer new. */
+    async openOutside(clip) {
+      const { ok } = await call('openFile', clip.id);
+      if (ok && clip.isNew) call('update', [clip.id], { seen: true });
+    },
+
     async name(clip) {
       const shown = title(clip);
       const value = await askText({

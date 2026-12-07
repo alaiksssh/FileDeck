@@ -1,4 +1,4 @@
-import { call, remember, store } from './dom.js';
+import { call } from './dom.js';
 import { createActions } from './actions.js';
 import { Library } from './library.js';
 import { Viewer } from './viewer.js';
@@ -9,20 +9,15 @@ import { installTooltips } from './tooltip.js';
 import { createStatus } from './status.js';
 import { openPalette } from './palette.js';
 import { announceUpdate } from './update.js';
+import { askOrphans } from './privacy.js';
 
 const listeners = new Set();
 
 const app = {
-  // `rawState` is what the main process sends; `state` leaves hidden things out unless they are shown.
+  // `rawState` is what the main process sends (locked things are already left out there); `state`
+  // is the same object, both names kept for the views that read one or the other.
   state: { clips: [], folders: [], tree: [], scanned: false },
   rawState: { clips: [], folders: [], tree: [], scanned: false },
-  showHidden: Boolean(remember('showHidden', false)),
-
-  setShowHidden(on) {
-    this.showHidden = on;
-    store('showHidden', on);
-    receive(this.rawState);
-  },
 
   subscribe(listener) {
     listeners.add(listener);
@@ -36,6 +31,11 @@ const app = {
   /** A double-click shows the file alone; a video starts playing at once, from `start` if given. */
   openClip(id, order, start = 0, options = {}) {
     const clip = this.clip(id);
+    // Neither a video nor a picture: its own Windows program opens it, as a double-click in the Explorer.
+    if (clip?.kind === 'file') {
+      if (!clip.busy) this.actions.openOutside(clip);
+      return;
+    }
     if (!clip || clip.busy || !clip.key || (clip.broken && clip.kind !== 'image')) return;
     library.stopPreview();
     viewer.open(clip, order, start, options);
@@ -76,22 +76,11 @@ app.viewer = viewer;
 const editor = new Editor(document.querySelector('#editor'), app);
 app.editor = editor;
 
-/** Hidden files, and hidden folders with everything in them, are left out unless the user shows them. */
-function visibleState(state) {
-  if (app.showHidden) return state;
-  const prune = (node) => (node.hidden ? null : { ...node, children: node.children.map(prune).filter(Boolean) });
-  return {
-    ...state,
-    clips: state.clips.filter((clip) => !clip.hidden && !clip.inHidden),
-    tree: state.tree.map(prune).filter(Boolean),
-  };
-}
-
 function receive(state) {
   if (state.theme !== app.state.theme || state.accent !== app.state.accent) applyTheme(state.theme, state.accent);
   const lockedNow = app.rawState.privacy?.unlocked && !state.privacy?.unlocked;
   app.rawState = state;
-  app.state = visibleState(state);
+  app.state = state;
   // Locking again takes a locked file off the screen too.
   if (lockedNow && viewer.on && !state.clips.some((clip) => clip.id === viewer.clip.id)) viewer.close();
   for (const listener of [...listeners]) listener();
@@ -109,6 +98,8 @@ const initial = await call('state');
 if (initial.ok) receive(initial.value);
 // Over the library, which fills in behind it while the files are read.
 if (initial.ok && initial.value.welcome) openWelcome(app);
+// Hidden things of 1.5.1 became locked: without a PIN yet, one is made now (privacy.js).
+else if (initial.ok) askOrphans(app);
 
 addEventListener('keydown', (event) => {
   if (viewer.on) {

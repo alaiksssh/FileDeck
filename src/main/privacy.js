@@ -1,8 +1,9 @@
-// Hidden and locked files and folders. A hidden one only leaves the page until the user asks to see
-// hidden things again. A locked one needs the PIN: until it is typed, the page never receives it,
-// nor anything inside a locked folder, and the protocol refuses its files and thumbnails. Typing
-// the PIN unlocks them until the user locks again or the app closes.
-// This only hides things inside MediaDeck: the files stay where they are, readable in the Explorer.
+// Locked files and folders. A locked one needs the PIN: until it is typed, the page never receives
+// it, nor anything inside a locked folder, nor a tag that only locked files carry, and the protocol
+// refuses its files and thumbnails. Typing the PIN unlocks them until the user locks again or the app
+// closes. Up to 1.5.1 a file or folder could also be "hidden" (out of sight, no PIN): since 1.6.0 the
+// lock is the only way, and `migrate` turns what was hidden into locked.
+// This only hides things inside FileDeck: the files stay where they are, readable in the Explorer.
 // Files keep their flags by content key (in clips.json, so that they survive a move or a rename);
 // folders by path, in the settings, updated when a folder is renamed or moved.
 const path = require('node:path');
@@ -28,9 +29,41 @@ class Privacy {
 
   get data() {
     const { data } = this.settings;
-    data.hiddenFolders ||= [];
     data.lockedFolders ||= [];
     return data;
+  }
+
+  /**
+   * Hidden things of 1.5.1 and before become locked: the user chose that they stay out of sight. Without
+   * a PIN they cannot be opened yet: the page asks for one (`orphans` in the view). Returns how many.
+   */
+  migrate() {
+    const { data } = this.settings;
+    let count = 0;
+    if (Array.isArray(data.hiddenFolders)) {
+      const known = new Set(this.data.lockedFolders.map(lower));
+      for (const dir of data.hiddenFolders) {
+        count += 1;
+        if (!known.has(lower(dir))) this.data.lockedFolders.push(dir);
+      }
+      delete data.hiddenFolders;
+      this.settings.save();
+    }
+    let files = 0;
+    for (const meta of Object.values(this.meta.data)) {
+      if (!meta?.hidden) continue;
+      meta.locked = true;
+      delete meta.hidden;
+      files += 1;
+    }
+    if (files) this.meta.save();
+    return count + files;
+  }
+
+  /** Locked things exist, but no PIN opens them (they were hidden before 1.6.0). */
+  orphans() {
+    if (this.hasPin()) return false;
+    return this.data.lockedFolders.length > 0 || Object.values(this.meta.data).some((meta) => meta?.locked);
   }
 
   hasPin() {
@@ -72,18 +105,13 @@ class Privacy {
     this.settings.save();
   }
 
-  /** No more PIN: what was locked stays out of sight, hidden, rather than showing to anyone. */
+  /** No more PIN: whoever typed it takes every lock off, and what was locked shows again. */
   async removePin(current) {
     if (!this.hasPin()) return;
     if (!(await this.check(current))) throw new Error(this.t('privacy.wrongPin'));
     const { data } = this;
-    data.hiddenFolders = [...new Set([...data.hiddenFolders, ...data.lockedFolders])];
     data.lockedFolders = [];
-    for (const meta of Object.values(this.meta.data)) {
-      if (!meta.locked) continue;
-      meta.hidden = true;
-      delete meta.locked;
-    }
+    for (const meta of Object.values(this.meta.data)) delete meta?.locked;
     delete data.pin;
     this.unlocked = false;
     this.meta.save();
@@ -100,20 +128,15 @@ class Privacy {
   }
 
   /**
-   * Hides or shows a folder, locks or unlocks it. Locking needs a PIN; unlocking needs it typed.
-   * `unlocked` is that of whoever asks: the window, or a phone with its own (remote.js).
+   * Locks a folder or unlocks it. Locking needs a PIN; unlocking needs it typed. `unlocked` is that
+   * of whoever asks: the window, or a phone with its own (remote.js).
    */
-  setFolder(dir, { hidden, locked }, unlocked = this.unlocked) {
+  setFolder(dir, { locked }, unlocked = this.unlocked) {
+    if (typeof locked !== 'boolean') return;
+    this.mayLock(locked, unlocked);
     const { data } = this;
-    const toggle = (list, on) => {
-      const others = data[list].filter((known) => lower(known) !== lower(dir));
-      data[list] = on ? [...others, dir] : others;
-    };
-    if (typeof hidden === 'boolean') toggle('hiddenFolders', hidden);
-    if (typeof locked === 'boolean') {
-      this.mayLock(locked, unlocked);
-      toggle('lockedFolders', locked);
-    }
+    const others = data.lockedFolders.filter((known) => lower(known) !== lower(dir));
+    data.lockedFolders = locked ? [...others, dir] : others;
     this.settings.save();
   }
 
@@ -127,22 +150,16 @@ class Privacy {
   moved(from, to) {
     const { data } = this;
     let changed = false;
-    for (const list of ['hiddenFolders', 'lockedFolders']) {
-      data[list] = data[list].map((dir) => {
-        if (!inside(dir, from)) return dir;
-        changed = true;
-        return path.join(to, path.relative(from, dir));
-      });
-    }
+    data.lockedFolders = data.lockedFolders.map((dir) => {
+      if (!inside(dir, from)) return dir;
+      changed = true;
+      return path.join(to, path.relative(from, dir));
+    });
     if (changed) this.settings.save();
   }
 
   folderLocked(dir) {
     return this.data.lockedFolders.some((locked) => inside(dir, locked));
-  }
-
-  folderHidden(dir) {
-    return this.data.hiddenFolders.some((hidden) => inside(dir, hidden));
   }
 
   /**
@@ -156,34 +173,35 @@ class Privacy {
 
   /**
    * What the page receives: locked things are left out until unlocked, and each file says whether
-   * it is hidden or locked, by itself or by a folder it is in. Folders of the tree say the same of
-   * themselves; the page leaves hidden ones out unless the user asks to see them.
+   * it is locked, by itself or by a folder it is in. Folders of the tree say the same of themselves.
+   * `tags`, the tags made by the user, loses those that only locked files carry, so that their names
+   * say nothing of what is locked; a tag on no file at all stays.
    */
-  view(clips, tree, unlocked = this.unlocked) {
+  view(clips, tree, unlocked = this.unlocked, tags = []) {
     const shownClips = [];
+    const lockedTags = new Set();
+    const shownTags = new Set();
     for (const clip of clips) {
       const meta = this.meta.data[clip.key] || {};
       const locked = Boolean(meta.locked) || this.folderLocked(clip.dir);
-      if (locked && !unlocked) continue;
-      // Its own flags, which its menu turns on and off, and those it gets from a folder.
-      shownClips.push({
-        ...clip,
-        hidden: Boolean(meta.hidden),
-        inHidden: this.folderHidden(clip.dir),
-        locked: Boolean(meta.locked),
-        inLocked: this.folderLocked(clip.dir),
-      });
+      if (locked && !unlocked) {
+        for (const tag of clip.tags || []) lockedTags.add(tag);
+        continue;
+      }
+      for (const tag of clip.tags || []) shownTags.add(tag);
+      // Its own flag, which its menu turns on and off, and the one it gets from a folder.
+      shownClips.push({ ...clip, locked: Boolean(meta.locked), inLocked: this.folderLocked(clip.dir) });
     }
     const mark = (node) => {
       const locked = this.data.lockedFolders.some((dir) => lower(dir) === lower(node.path));
       if (locked && !unlocked) return null;
-      const hidden = this.data.hiddenFolders.some((dir) => lower(dir) === lower(node.path));
-      return { ...node, hidden, locked, children: node.children.map(mark).filter(Boolean) };
+      return { ...node, locked, children: node.children.map(mark).filter(Boolean) };
     };
     return {
       clips: shownClips,
       tree: tree.map(mark).filter(Boolean),
-      privacy: { pin: this.hasPin(), pinLength: this.data.pin?.length || null, unlocked },
+      tags: tags.filter((tag) => shownTags.has(tag) || !lockedTags.has(tag)),
+      privacy: { pin: this.hasPin(), pinLength: this.data.pin?.length || null, unlocked, orphans: this.orphans() },
     };
   }
 }

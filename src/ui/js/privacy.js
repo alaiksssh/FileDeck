@@ -1,6 +1,6 @@
-// Hiding and locking, from the menus of files and folders and from the left column. Hidden things
-// leave the page until "Masqués" is turned on. Locked things need the PIN (main/privacy.js keeps it
-// hashed and leaves them out of the state until it is typed). The first lock asks for a PIN.
+// Locking, from the menus of files and folders and from the left column. Locked things need the PIN
+// (main/privacy.js keeps it hashed and leaves them out of the state until it is typed). The first lock
+// asks for a PIN; so does the first start after hidden things of 1.5.1 became locked (askOrphans).
 import { h, button, toast } from './dom.js';
 import { openDialog, dialogHead } from './dialogs.js';
 import { t } from './i18n.js';
@@ -142,7 +142,7 @@ export async function changePin(app) {
   if (changed) toast(t('privacy.pinSaved'));
 }
 
-/** No more PIN: what was locked becomes hidden. */
+/** No more PIN: every lock is taken off, and what was locked shows again. */
 export async function removePin(app) {
   const removed = await askPin({
     title: t('privacy.removeTitle'),
@@ -169,13 +169,6 @@ export function lockAgain() {
   toast(t('privacy.lockedAgain'));
 }
 
-/** Hides files, or shows them again. */
-export async function hideFiles(clips, hidden) {
-  const { error } = await window.bridge.update(clips.map((clip) => clip.id), { hidden });
-  if (error) toast(error, 'error');
-  else if (hidden) toast(t('privacy.hiddenToast', { count: clips.length }));
-}
-
 /** Locks files (a PIN is made first if needed), or takes their lock off. */
 export async function lockFiles(app, clips, locked) {
   if (locked && !(await ensurePin(app))) return;
@@ -195,5 +188,22 @@ export async function setFolder(app, dir, change) {
   const { error } = await window.bridge.setFolderPrivacy(dir, change);
   if (error) toast(error, 'error');
   else if (change.locked) lockedNow(t('privacy.folderLocked'));
-  else if (change.hidden) toast(t('privacy.folderHidden'));
+}
+
+/**
+ * Things hidden before 1.6.0 are locked now, and no PIN opens them yet: the user makes one, once,
+ * at the start. Cancelled, they stay out of sight, and the dialog comes back at the next start.
+ */
+let orphansAsked = false;
+export async function askOrphans(app) {
+  if (orphansAsked || !app.rawState.privacy?.orphans) return;
+  orphansAsked = true;
+  const made = await askPin({
+    title: t('privacy.orphansTitle'),
+    text: t('privacy.orphansText'),
+    fields: newPinFields(false),
+    action: t('privacy.create'),
+    submit: async ([next, again]) => checkNew(next, again) || (await window.bridge.setPin(next)).error,
+  });
+  if (made) toast(t('privacy.pinSaved'));
 }

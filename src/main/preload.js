@@ -1,14 +1,14 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const methods = [
-  'state', 'rescan', 'update', 'rename', 'reveal', 'revealFolder', 'importFiles', 'copyPath', 'trash', 'cancelJob',
+  'state', 'rescan', 'update', 'rename', 'reveal', 'openFile', 'revealFolder', 'importFiles', 'copyPath', 'trash', 'cancelJob',
   'moveFiles', 'createFolder', 'renameFolder', 'moveFolder', 'trashFolder',
   'addCategory', 'renameCategory', 'removeCategory', 'setCategoryLook', 'orderCategories', 'setTagColor', 'addTag', 'renameTag', 'removeTag',
   'playable', 'cancelPlayable', 'setTheme', 'setAccent', 'setLanguage', 'showShortcuts', 'fullScreen',
   'storage', 'compress', 'addFolder', 'removeFolder', 'welcomeDone', 'openPip', 'pipBack', 'pipClose',
   'setPin', 'removePin', 'unlock', 'lock', 'setFolderPrivacy',
   'analysis', 'proxy', 'moments', 'addMusic', 'overwrite', 'saveCopy',
-  'setRemote', 'newRemoteCode', 'forgetRemote', 'downloadUpdate', 'installUpdate',
+  'downloadUpdate', 'installUpdate',
 ];
 
 // Resolves to { value } or { error }: rejected IPC promises would carry a technical prefix.

@@ -144,43 +144,14 @@ export function openSettings(app) {
     );
   };
 
-  // Access from a phone (remote.js): on or off, the addresses to type, the pairing code, the phones.
+  // Access from a phone, through HubStation (remote.js): whether HubStation can reach FileDeck.
   const remoteBox = h('div', { class: 'remote-settings' });
-  const remoteSwitch = h('input', {
-    type: 'checkbox',
-    onChange: async () => {
-      remoteSwitch.disabled = true;
-      await call('setRemote', remoteSwitch.checked);
-      remoteSwitch.disabled = false;
-    },
-  });
-  const deviceNames = {
-    iphone: 'remote.device.iphone', ipad: 'remote.device.ipad', android: 'remote.device.android', other: 'remote.device.other',
-  };
-  const day = new Intl.DateTimeFormat(language, { dateStyle: 'medium' });
   const renderRemote = () => {
-    const remote = app.rawState.remote || { on: false, devices: [], addresses: [] };
-    remoteSwitch.checked = remote.on;
+    const remote = app.rawState.remote || { running: false, linked: false, error: '' };
     // The native replaceChildren would write `false` as text: what is not shown is left out first.
     remoteBox.replaceChildren(...[
       remote.error && h('p', { class: 'folder-note remote-error' }, remote.error),
-      remote.running && h('div', { class: 'remote-steps' },
-        h('p', { class: 'settings-text' }, t('remote.step1')),
-        ...(remote.addresses.length
-          ? remote.addresses.map((address) => h('div', { class: 'folder-row remote-address', 'data-url': address.url },
-            h('span', {}, h('b', {}, address.url),
-              h('small', {}, address.tailscale ? t('remote.tailscale', { name: address.name }) : address.name))))
-          : [h('p', { class: 'folder-note' }, t('remote.noNetwork'))]),
-        h('p', { class: 'settings-text' }, t('remote.step2')),
-        h('div', { class: 'remote-code-row' },
-          h('output', { class: 'remote-code', 'aria-label': t('remote.code') }, remote.code.replace(/(\d{3})(\d{3})/, '$1 $2')),
-          button({ icon: 'refresh', label: t('remote.newCode'), onClick: () => call('newRemoteCode') })),
-        h('p', { class: 'settings-text' }, t('remote.firewall'))),
-      remote.devices.length > 0 && h('h3', {}, t('remote.devices')),
-      ...remote.devices.map((device) => h('div', { class: 'folder-row', 'data-device': device.id },
-        h('span', {}, h('b', {}, t(deviceNames[device.kind] || deviceNames.other)),
-          h('small', {}, t('remote.deviceSeen', { added: day.format(device.added), seen: day.format(device.seen || device.added) }))),
-        button({ icon: 'close', title: t('remote.forget'), class: 'ghost', onClick: () => call('forgetRemote', device.id) }))),
+      !remote.error && h('p', { class: `folder-note ${remote.linked ? 'remote-linked' : ''}` }, t(remote.linked ? 'remote.linked' : 'remote.noHub')),
     ].filter(Boolean));
   };
 
@@ -236,7 +207,6 @@ export function openSettings(app) {
     pinRow,
     h('h3', {}, t('remote.title')),
     h('p', { class: 'settings-text' }, t('remote.text')),
-    h('label', { class: 'switch remote-switch' }, h('span', {}, t('remote.switch')), remoteSwitch),
     remoteBox,
     h('h3', {}, t('shortcuts.title')),
     h('div', { class: 'settings-buttons' },

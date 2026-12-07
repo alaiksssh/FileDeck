@@ -19,7 +19,7 @@ installTooltips();
 const id = params.get('id');
 const isVideo = params.get('kind') !== 'image';
 const src = params.get('src') || '';
-const title = params.get('title') || 'MediaDeck';
+const title = params.get('title') || 'FileDeck';
 document.title = title;
 
 const root = document.querySelector('#pip');

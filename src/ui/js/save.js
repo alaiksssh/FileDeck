@@ -1,5 +1,5 @@
 // Saving what the editor made: over the file (the original goes to the Recycle Bin) or as a copy
-// next to it. These are the only ways a montage leaves MediaDeck: there is no export.
+// next to it. These are the only ways a montage leaves FileDeck: there is no export.
 import { h, icon, button, call } from './dom.js';
 import { openDialog, dialogHead } from './dialogs.js';
 import * as format from './format.js';
