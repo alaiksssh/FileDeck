@@ -51,6 +51,8 @@ const SORTS = {
   longest: [t('sort.longest'), (a, b) => b.duration - a.duration],
   shortest: [t('sort.shortest'), (a, b) => a.duration - b.duration],
   favorites: [t('sort.favorites'), (a, b) => b.favorite - a.favorite || b.date - a.date],
+  // The order the user dragged (matching() applies it); files not placed yet follow, newest first.
+  manual: [t('sort.manual'), (a, b) => b.date - a.date],
 };
 
 const KINDS = {
@@ -158,6 +160,14 @@ export class Library {
       },
     });
 
+    // In "Ordre perso", the padlock of the order beside the sort (the same as the folders').
+    this.orderLock = button({
+      icon: 'lockOpen',
+      class: 'ghost order-lock',
+      hidden: true,
+      onClick: () => call('lockFolderOrder', !this.app.state.foldersLocked),
+    });
+
     const cardSize = remember('cardSize', 250);
     const size = slider({
       class: 'size',
@@ -237,6 +247,7 @@ export class Library {
           this.kindFilter,
           button({ icon: 'shuffle', title: t('lib.randomVideo'), class: 'ghost random', onClick: () => this.openRandomVideo() }),
           sort,
+          this.orderLock,
           size,
           h('div', { class: 'segmented' }, this.layoutButtons.grid, this.layoutButtons.list),
           this.infoButton),
@@ -310,7 +321,50 @@ export class Library {
       if (categories.length && !categories.includes(clip.category)) return false;
       if (tags.length && !tags.some((tag) => clip.tags.includes(tag))) return false;
       return found(clip);
-    }).sort(SORTS[this.sort][1]);
+    }).sort(this.sortOf());
+  }
+
+  /** How the files are sorted; "Ordre perso" puts first, in their order, the files the user placed. */
+  sortOf() {
+    const [, by] = SORTS[this.sort];
+    if (this.sort !== 'manual') return by;
+    const rank = new Map((this.app.state.fileOrder?.[this.orderKey()] || []).map((id, i) => [id, i]));
+    return (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || by(a, b);
+  }
+
+  paintOrderLock() {
+    const locked = Boolean(this.app.state.foldersLocked);
+    const lock = this.orderLock;
+    lock.hidden = this.sort !== 'manual';
+    lock.classList.toggle('on', locked);
+    lock.replaceChildren(icon(locked ? 'lock' : 'lockOpen'));
+    const tip = locked ? t('folders.unlockOrder') : `${t('folders.lockOrder')}\n${t('lib.dragToOrder')}`;
+    lock.dataset.tip = tip;
+    lock.setAttribute('aria-label', tip);
+    lock.setAttribute('aria-pressed', String(locked));
+  }
+
+  /** Each folder keeps its own order; outside folders, each view (all files, favourites...) has one. */
+  orderKey() {
+    // Without its last backslash, as the phone page writes it: a drive is "d:", not "d:\".
+    return this.filter.folder ? `dir:${lower(this.filter.folder).replace(/[\\/]+$/, '')}` : `view:${this.filter.view}`;
+  }
+
+  /** Whether files dragged onto files take their place: "Ordre perso", order not locked. */
+  get ordering() {
+    return this.sort === 'manual' && !this.app.state.foldersLocked;
+  }
+
+  /** The dragged files go just before the file they were dropped on, or just after it past its middle. */
+  placeFiles(ids, target, up) {
+    if (ids.includes(target.dataset.id)) return;
+    const box = target.getBoundingClientRect();
+    // Cards flow along the line, rows of the list down the page.
+    const after = target.classList.contains('card') ? up.clientX > box.left + box.width / 2 : up.clientY > box.top + box.height / 2;
+    const order = this.visible.map((clip) => clip.id).filter((id) => !ids.includes(id));
+    const at = order.indexOf(target.dataset.id) + (after ? 1 : 0);
+    const moved = this.visible.map((clip) => clip.id).filter((id) => ids.includes(id));
+    call('orderFiles', this.orderKey(), [...order.slice(0, at), ...moved, ...order.slice(at)]);
   }
 
   /** A real folder: its files and those of its folders. */
@@ -523,7 +577,7 @@ export class Library {
     const state = JSON.stringify([[...tags], filter, categories, categoryLooks, tagColors, tree, [...counts],
       clips.length, categories.map((name) => clips.filter((clip) => clip.category === name).length),
       clips.filter((clip) => clip.isNew).length, clips.filter((clip) => clip.favorite).length,
-      this.app.rawState.privacy]);
+      this.app.rawState.privacy, this.app.state.foldersLocked]);
     if (state === this.railShown) return;
     this.railShown = state;
 
@@ -557,6 +611,8 @@ export class Library {
     ].filter(Boolean));
 
     const folderRows = [];
+    const orderLocked = Boolean(this.app.state.foldersLocked);
+    const rootPaths = tree.map((node) => node.path);
     const addRows = (node, depth) => {
       const root = depth === 0;
       const open = this.isOpen(node, root);
@@ -566,7 +622,7 @@ export class Library {
         class: `folder-node ${active ? 'active' : ''} ${root ? 'root' : ''} ${offline ? 'offline' : ''}`,
         style: { '--depth': String(depth) },
         'data-folder': node.path,
-        title: `${node.path}\n${t('lib.dropOnFolder')}${root ? '' : `\n${t('lib.dragFolder')}`}`,
+        title: `${node.path}\n${t('lib.dropOnFolder')}${root ? (orderLocked ? '' : `\n${t('lib.dragRoot')}`) : `\n${t('lib.dragFolder')}`}`,
         'aria-pressed': String(Boolean(active)),
         'aria-expanded': node.children.length ? String(open) : null,
         onClick: (event) => {
@@ -574,14 +630,33 @@ export class Library {
           this.openDir(node.path);
         },
         onContextmenu: (event) => this.folderMenu(node.path, event),
-        // A folder dragged onto another goes into it, on the same disk.
-        onPointerdown: (event) => !root && !event.target.closest('.twisty') && startDrag(event, {
-          payload: node.path,
-          label: node.name,
-          symbol: 'folder',
-          accepts: '.rail .folder-node, .subfolders .subfolder',
-          onDrop: (dir, target) => this.dropFolder(dir, target.dataset.folder),
-        }),
+        // A folder dragged onto another goes into it, on the same disk. An added folder dragged onto
+        // another takes its place in the list (above it in its upper half, else below), unless the
+        // order is locked; nothing moves on the disk.
+        onPointerdown: (event) => {
+          if (event.target.closest('.twisty')) return;
+          if (!root) {
+            startDrag(event, {
+              payload: node.path,
+              label: node.name,
+              symbol: 'folder',
+              accepts: '.rail .folder-node, .subfolders .subfolder',
+              onDrop: (dir, target) => this.dropFolder(dir, target.dataset.folder),
+            });
+          } else if (!orderLocked && rootPaths.length > 1) {
+            startDrag(event, {
+              payload: node.path,
+              label: node.name,
+              symbol: 'drive',
+              accepts: '.rail .folder-node.root',
+              onDrop: (dragged, target, up) => {
+                const box = target.getBoundingClientRect();
+                const order = moveBefore(rootPaths, dragged, target.dataset.folder, up.clientY > box.top + box.height / 2);
+                if (order.some((other, i) => other !== rootPaths[i])) call('orderFolders', order);
+              },
+            });
+          }
+        },
       },
       h('span', {
         class: `twisty ${node.children.length ? '' : 'none'} ${open ? 'open' : ''}`,
@@ -600,6 +675,13 @@ export class Library {
 
     this.railBody.replaceChildren(...[
       h('div', { class: 'caption with-action' }, t('lib.folders'),
+        tree.length > 1 && button({
+          icon: orderLocked ? 'lock' : 'lockOpen',
+          title: t(orderLocked ? 'folders.unlockOrder' : 'folders.lockOrder'),
+          class: `ghost rail-add lock-order ${orderLocked ? 'on' : ''}`,
+          'aria-pressed': String(orderLocked),
+          onClick: () => call('lockFolderOrder', !orderLocked),
+        }),
         button({
           icon: 'plus',
           title: t('settings.addFolder'),
@@ -725,6 +807,15 @@ export class Library {
     const { tree = [] } = this.app.state;
     const root = tree.some((node) => lower(node.path) === lower(dir));
     const node = flatten(tree).find((entry) => lower(entry.node.path) === lower(dir))?.node || {};
+    // Up and down among the added folders, while their order is not locked.
+    const roots = tree.map((entry) => entry.path);
+    const at = roots.findIndex((entry) => lower(entry) === lower(dir));
+    const movable = root && !this.app.state.foldersLocked && roots.length > 1;
+    const shift = (step) => {
+      const order = [...roots];
+      [order[at], order[at + step]] = [order[at + step], order[at]];
+      call('orderFolders', order);
+    };
     showMenu({
       x: event.clientX,
       y: event.clientY,
@@ -741,6 +832,8 @@ export class Library {
         '-',
         !root && { icon: 'pencil', label: t('common.rename'), run: () => this.renameFolder(dir) },
         !root && { icon: 'trash', label: t('folders.trash'), danger: true, run: () => this.trashFolder(dir) },
+        movable && at > 0 && { icon: 'caretUp', label: t('folders.moveUp'), run: () => shift(-1) },
+        movable && at < roots.length - 1 && { icon: 'caretDown', label: t('folders.moveDown'), run: () => shift(1) },
         root && { icon: 'close', label: t('folders.removeRoot'), run: () => this.removeRoot(dir) },
       ],
     });
@@ -1008,6 +1101,7 @@ export class Library {
     const title = folder ? this.crumbs(folder, tagged) : [main, tagged].filter(Boolean).join(' · ');
     this.heading.replaceChildren(...[symbol && icon(symbol), title].filter(Boolean));
     this.folderActions.hidden = !this.pageFolder();
+    this.paintOrderLock();
     this.heading.classList.toggle('folder', Boolean(symbol));
     this.heading.dataset.tip = folder || this.heading.textContent;
     this.summary.textContent = [count, total > 0 && format.duration(total), format.bytes(size), kind !== 'any' && KINDS[kind][0]]
@@ -1243,8 +1337,9 @@ export class Library {
           payload: ids,
           label: ids.length > 1 ? t('lib.fileCount', { count: ids.length }) : format.title(clip),
           symbol: kindIcon(clip),
-          accepts: CLIP_TARGETS,
-          onDrop: (dragged, target) => this.dropClips(dragged, target),
+          // In "Ordre perso", another file is a place to put them too.
+          accepts: this.ordering ? `${CLIP_TARGETS}, .content .card[data-id], .content .list-row[data-id]` : CLIP_TARGETS,
+          onDrop: (dragged, target, up) => (target.dataset.id ? this.placeFiles(dragged, target, up) : this.dropClips(dragged, target)),
           // Out of the window: a file drag, to drop the files into another program or the Explorer.
           onLeave: (dragged) => {
             this.stopPreview();

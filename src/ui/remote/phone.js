@@ -34,6 +34,8 @@ const SORTS = {
   longest: ['sort.longest', (a, b) => (b.duration || 0) - (a.duration || 0)],
   shortest: ['sort.shortest', (a, b) => (a.duration || 0) - (b.duration || 0)],
   favorites: ['sort.favorites', (a, b) => b.favorite - a.favorite || b.date - a.date],
+  // The order dragged on the PC (listed() applies it); files not placed yet follow, newest first.
+  manual: ['sort.manual', (a, b) => b.date - a.date],
 };
 const KINDS = {
   all: ['kind.any', 'stack'],
@@ -251,7 +253,20 @@ function listed() {
   return clipsOf(app.view)
     .filter((clip) => app.kind === 'all' || clip.kind === app.kind)
     .filter(test)
-    .sort(SORTS[app.sort][1]);
+    .sort(sortOf(app.view));
+}
+
+/**
+ * How the files are sorted; "Ordre perso" is the PC's (orderKey of library.js): a folder has its own,
+ * favourites and new files theirs, the other views that of all the files.
+ */
+function sortOf(view) {
+  const [, by] = SORTS[app.sort];
+  if (app.sort !== 'manual') return by;
+  const key = view.type === 'folder' ? `dir:${lower(view.path)}`
+    : `view:${['favorites', 'new'].includes(view.type) ? view.type : 'all'}`;
+  const rank = new Map((app.raw.fileOrder?.[key] || []).map((id, i) => [id, i]));
+  return (a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || by(a, b);
 }
 
 function titleOf(view) {

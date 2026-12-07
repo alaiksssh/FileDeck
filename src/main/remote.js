@@ -65,8 +65,8 @@ class Remote {
    * `actions` holds what the PC does too: update, rename, trash, moveFiles, the folders, categories
    * and tags, playable. `onChange` tells the PC that the settings of this access changed.
    */
-  constructor({ settings, library, derived, privacy, state, actions, language, t, version = '', onChange = () => {}, links = linksDir(), port = DEFAULT_PORT, now = Date.now }) {
-    Object.assign(this, { settings, library, derived, privacy, state, actions, language, t, version, onChange, links, now });
+  constructor({ settings, library, derived, privacy, state, actions, language, t, version = '', onChange = () => {}, links = linksDir(), port = DEFAULT_PORT, now = Date.now, background = () => false }) {
+    Object.assign(this, { settings, library, derived, privacy, state, actions, language, t, version, onChange, links, now, background });
     this.wantedPort = port;
     this.server = null;
     this.port = 0;
@@ -79,6 +79,15 @@ class Remote {
     this.changeTimer = null;
     this.ping = null;
     this.linkTimer = null;
+    // What the phone pages do, for a FileDeck started by HubStation without a window (--hub-serve): it
+    // quits once no request is open (a stream of changes, a video being sent) and none came for a while.
+    this.open = 0;
+    this.lastAsk = now();
+  }
+
+  /** How long no phone page has asked anything; 0 while a request or a stream is open. */
+  idleFor() {
+    return this.open > 0 ? 0 : this.now() - this.lastAsk;
   }
 
   get linkFile() {
@@ -110,7 +119,11 @@ class Remote {
       this.linked = false;
       return;
     }
-    const data = JSON.stringify({ id: LINK_ID, name: 'FileDeck', version: this.version, port: this.port, key: this.key, pid: process.pid, exe: process.execPath });
+    const data = JSON.stringify({
+      id: LINK_ID, name: 'FileDeck', version: this.version, port: this.port, key: this.key, pid: process.pid, exe: process.execPath,
+      // Started by HubStation for a phone, without a window: HubStation shows it as in the background.
+      background: Boolean(this.background()),
+    });
     try {
       let current = '';
       try {
@@ -147,6 +160,12 @@ class Remote {
   async start() {
     if (this.server) return;
     const server = http.createServer((req, res) => {
+      this.open += 1;
+      this.lastAsk = this.now();
+      res.once('close', () => {
+        this.open -= 1;
+        this.lastAsk = this.now();
+      });
       this.handle(req, res).catch((error) => {
         console.error('Remote request failed:', error.message);
         if (!res.headersSent) this.json(res, 500, { error: error.message });
@@ -258,7 +277,22 @@ class Remote {
       tagColors: state.tagColors,
       tags: state.tags,
       clips: state.clips.map(pick),
+      fileOrder: this.orderSeen(state),
     };
+  }
+
+  /**
+   * "Ordre perso" of the PC, with only the files this phone sees: an order with none of them goes, so
+   * the path of a locked folder never reaches the phone through its key.
+   */
+  orderSeen(state) {
+    const seen = new Set(state.clips.map((clip) => clip.id));
+    const out = {};
+    for (const [key, ids] of Object.entries(state.fileOrder || {})) {
+      const shown = ids.filter((id) => seen.has(id));
+      if (shown.length) out[key] = shown;
+    }
+    return out;
   }
 
   /** Each id is a file this phone may see now; returns the ids. */

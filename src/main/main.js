@@ -5,6 +5,7 @@ const path = require('node:path');
 const { Log } = require('./log');
 const { Store } = require('./store');
 const { Library } = require('./library');
+const { addNewDrives } = require('./drives');
 const { Derived, playMode } = require('./derived');
 const { Folders } = require('./folders');
 const { TextFiles } = require('./textFiles');
@@ -43,6 +44,11 @@ const TRASH_RETRIES = 12;
 const TRASH_RETRY_DELAY = 500;
 const ICON = path.join(__dirname, '../ui/icon.png');
 const BACKUP_DAYS = 14;
+// Started by HubStation for a phone page while FileDeck was closed: no window and no update, and it
+// quits once no phone has asked anything for HUB_IDLE. Started on the PC meanwhile, it opens its window
+// and stays like any FileDeck.
+const HUB_SERVE = process.argv.includes('--hub-serve');
+const HUB_IDLE = Number(process.env.FILEDECK_HUB_IDLE) || 5 * 60e3;
 
 let win;
 let log;
@@ -59,6 +65,8 @@ let welcome;
 let privacy;
 let remote; // Access from a phone (remote.js).
 let updater; // Updates of FileDeck itself (updater.js).
+let ready = false; // The library and the phone server are set up: the window may open.
+let windowWanted = false; // FileDeck was started on the PC while a background one was setting up.
 let versions;
 let music;
 let freeDisks = []; // For the status bar: refreshFreeSpace().
@@ -117,6 +125,8 @@ function state(unlocked = privacy.unlocked) {
     clips: view.clips.map((clip) => (clip.kind === 'video' && !clip.busy && !clip.broken ? { ...clip, play: playMode(clip) } : clip)),
     folders: settings.data.folders.map((dir) => ({ path: dir, online: fs.existsSync(dir) })),
     tree: view.tree,
+    foldersLocked: Boolean(settings.data.foldersLocked),
+    fileOrder: fileOrder(),
     privacy: view.privacy,
     theme: settings.data.theme || 'grey',
     accent: settings.data.accent || 'cyan',
@@ -130,6 +140,32 @@ function state(unlocked = privacy.unlocked) {
     update: updater?.status() || null, // A newer version, being downloaded or waiting to be installed.
     updateNotes: updater?.status() ? updater.notes : null,
   };
+}
+
+/** The orders of "Ordre perso", with the ids of files renamed or moved since (library.get follows them). */
+function fileOrder() {
+  const out = {};
+  let changed = false;
+  for (const [key, ids] of Object.entries(settings.data.fileOrder || {})) {
+    // A file not found keeps its place: its drive may be unplugged, or the scan not there yet.
+    out[key] = ids.map((id) => currentId(id) || id);
+    if (out[key].some((id, i) => id !== ids[i])) changed = true;
+  }
+  // The new ids are kept: the trail of renames and moves (library.moved) lasts only while FileDeck runs.
+  if (changed) {
+    settings.data.fileOrder = out;
+    settings.save();
+  }
+  return out;
+}
+
+/** The id a file has now, or null once it is gone. */
+function currentId(id) {
+  try {
+    return library.get(id).id;
+  } catch {
+    return null;
+  }
 }
 
 function publish() {
@@ -468,6 +504,39 @@ function registerIpc() {
     rescanFolders();
   });
 
+  // The added folders are shown in the order the user gives them (dragged, or up and down in their
+  // menu). Once the order is locked, nothing changes it by mistake.
+  handle('orderFolders', (order) => {
+    if (settings.data.foldersLocked) throw new Error(t('folders.orderLocked'));
+    const known = settings.data.folders;
+    const first = (Array.isArray(order) ? order : []).filter((dir, i, all) => known.includes(dir) && all.indexOf(dir) === i);
+    settings.data.folders = [...first, ...known.filter((dir) => !first.includes(dir))];
+    settings.save();
+    library.emit('change');
+  });
+  // "Ordre perso": the order of the files of a page (a folder, or a view such as Favoris), by file id,
+  // as the user dragged them. Files not listed follow, newest first. The padlock of the folders
+  // locks it too.
+  handle('orderFiles', (key, ids) => {
+    if (settings.data.foldersLocked) throw new Error(t('folders.orderLocked'));
+    if (typeof key !== 'string' || !key || key.length > 4096 || !Array.isArray(ids)) throw new Error(t('main.denied'));
+    const order = { ...(settings.data.fileOrder || {}) };
+    const known = ids.filter((id) => typeof id === 'string').map(currentId).filter(Boolean);
+    // Files the page did not show (the list of a folder leaves out its subfolders' files, a search
+    // hides some) keep their places, after those placed now.
+    const given = new Set(known);
+    const kept = (order[key] || []).filter((id) => !given.has(id));
+    order[key] = [...given, ...kept];
+    settings.data.fileOrder = order;
+    settings.save();
+    publish();
+  });
+  handle('lockFolderOrder', (on) => {
+    settings.data.foldersLocked = Boolean(on);
+    settings.save();
+    library.emit('change');
+  });
+
   handle('welcomeDone', () => {
     welcome.done(t('welcome.fileText'));
     send('changed', state());
@@ -655,6 +724,31 @@ function createWindow() {
   win.loadURL(pageUrl('index.html'));
 }
 
+/** The window, and what only runs with it: updates. HubStation shows the tool as in the background no more. */
+function openWindow() {
+  if (win && !win.isDestroyed()) return;
+  createWindow();
+  if (!updater.started) {
+    updater.started = true;
+    updater.start();
+  }
+  remote.writeLink();
+}
+
+/** A FileDeck without a window quits once the phones left it. */
+function quitWhenIdle() {
+  const timer = setInterval(() => {
+    if (win && !win.isDestroyed()) {
+      clearInterval(timer);
+      return;
+    }
+    if (remote.idleFor() < HUB_IDLE) return;
+    log.write('INFO', `No phone for ${Math.round(HUB_IDLE / 1000)} s: the background FileDeck quits`);
+    clearInterval(timer);
+    app.quit();
+  }, Math.min(30e3, HUB_IDLE / 4));
+}
+
 // While the installer of an update runs, this would be the old version, locking the files it
 // replaces before being closed by it: the app does not open at all, unless the installer opens it.
 if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged, argv: process.argv })) {
@@ -676,7 +770,12 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
   });
 
   app.on('second-instance', () => {
-    if (!win || win.isDestroyed()) return;
+    if (!win || win.isDestroyed()) {
+      // Started in the background for a phone, and now on the PC: it becomes the usual FileDeck.
+      if (ready) openWindow();
+      else windowWanted = true;
+      return;
+    }
     if (win.isMinimized()) win.restore();
     win.focus();
   });
@@ -763,6 +862,7 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
       state,
       language: () => i18n.language(),
       t,
+      background: () => !win || win.isDestroyed(),
       onChange: () => send('changed', state()),
       actions: {
         update: (ids, patch) => library.update(ids, patch),
@@ -788,7 +888,6 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
       },
     });
     registerIpc();
-    createWindow();
     // Windows switched between light and dark: the bars of "Auto" follow (the pages follow by themselves).
     nativeTheme.on('updated', () => {
       if (settings.data.theme === 'auto') paintBars();
@@ -800,9 +899,33 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
       onProgress: (share) => send('updateProgress', share),
       busy: () => Boolean(job),
     });
-    updater.start();
+    ready = true;
+    if (HUB_SERVE && !windowWanted) {
+      log.write('INFO', 'Started by HubStation for a phone: no window');
+      quitWhenIdle();
+    } else {
+      openWindow();
+    }
     remote.start().then(publish, (error) => console.error('Phone access failed:', error.message));
-    library.start().catch((error) => console.error('Initial scan failed:', error));
+    // Every disk of the PC is in the library (1.8.0), added once, the first time it is seen; one
+    // plugged in later joins within a minute. Checks keep to their own folders (FILEDECK_DRIVES=on
+    // lets one try it).
+    const drivesOn = process.env.FILEDECK_DRIVES === 'on' || (!process.env.FILEDECK_DATA && process.env.FILEDECK_DRIVES !== 'off');
+    const newDrives = async () => {
+      if (!drivesOn) return false;
+      const added = await addNewDrives(settings).catch((error) => {
+        console.error('Cannot list the disks:', error.message);
+        return [];
+      });
+      if (added.length) log.write('INFO', `Disks added to the library: ${added.join(' ')}`);
+      return added.length > 0;
+    };
+    newDrives().finally(() => library.start().catch((error) => console.error('Initial scan failed:', error)));
+    setInterval(async () => {
+      if (!(await newDrives())) return;
+      publish();
+      library.start().catch((error) => console.error('Scan failed:', error));
+    }, 60e3);
   });
 
   app.on('window-all-closed', () => app.quit());

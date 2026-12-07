@@ -5,7 +5,7 @@ const methods = [
   'moveFiles', 'createFolder', 'renameFolder', 'moveFolder', 'trashFolder', 'pickImport', 'readText', 'saveText', 'createFile',
   'addCategory', 'renameCategory', 'removeCategory', 'setCategoryLook', 'orderCategories', 'setTagColor', 'addTag', 'renameTag', 'removeTag',
   'playable', 'cancelPlayable', 'setTheme', 'setAccent', 'setLanguage', 'showShortcuts', 'fullScreen',
-  'storage', 'compress', 'addFolder', 'removeFolder', 'welcomeDone', 'openPip', 'pipBack', 'pipClose',
+  'storage', 'compress', 'addFolder', 'removeFolder', 'orderFolders', 'orderFiles', 'lockFolderOrder', 'welcomeDone', 'openPip', 'pipBack', 'pipClose',
   'setPin', 'removePin', 'unlock', 'lock', 'setFolderPrivacy',
   'analysis', 'proxy', 'moments', 'addMusic', 'overwrite', 'saveCopy',
   'downloadUpdate', 'installUpdate',

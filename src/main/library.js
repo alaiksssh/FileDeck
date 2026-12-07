@@ -28,7 +28,31 @@ const PROGRESS_MS = 3000;
 const PROBE_VERSION = 1; // Raise when probe() learns something, so that known files are read again.
 const MOVES_KEPT = 5000;
 // Folders that hold the files of programs, never media to sort.
-const SKIPPED = new Set(['$recycle.bin', 'system volume information', 'node_modules']);
+const SKIPPED = new Set(['$recycle.bin', 'system volume information', 'node_modules', 'appdata']);
+// Whole disks are in the library since 1.8.0: what Windows and the programs keep at the top of a disk
+// is not the user's. Folders of these names deeper down (a "Windows" folder of screenshots) are shown.
+const SKIPPED_AT_TOP = new Set(['windows', 'windows.old', 'program files', 'program files (x86)', 'programdata', 'recovery',
+  'perflogs', 'msocache', 'config.msi', 'intel', 'amd', 'nvidia', 'drivers', 'onedrivetemp', 'swsetup', 'xboxgames']);
+
+/** Whether the folder `name` inside `dir` stays out of the library. */
+function skippedDir(dir, name) {
+  const lower = name.toLowerCase();
+  if (name.startsWith('.') || SKIPPED.has(lower)) return true;
+  // At the top of a disk ("C:\"): the folders of Windows, and its hidden ones ($WinREAgent, $SysReset).
+  return /^[a-z]:[\\/]?$/i.test(dir) && (SKIPPED_AT_TOP.has(lower) || name.startsWith('$'));
+}
+
+/** Whether a change seen by a watcher of `root` is in a folder the library leaves out: no scan for it. */
+function skippedChange(root, relative) {
+  if (!relative) return false;
+  const parts = String(relative).split(/[\\/]/);
+  let dir = root;
+  for (const name of parts.slice(0, -1)) {
+    if (skippedDir(dir, name)) return true;
+    dir = path.join(dir, name);
+  }
+  return false;
+}
 
 /** 'video', 'image', or 'file' for anything else, which opens with its Windows program. */
 const kindOf = (file) => {
@@ -69,12 +93,12 @@ async function walk(root) {
       return; // Protected or disconnected folder.
     }
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || SKIPPED.has(entry.name.toLowerCase())) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (skippedDir(dir, entry.name)) continue;
         dirs.push(full);
         await visit(full);
-      } else if (entry.isFile() && !systemFile(entry.name)) files.push(full);
+      } else if (entry.isFile() && !entry.name.startsWith('.') && !systemFile(entry.name)) files.push(full);
     }
   };
   await visit(root);
@@ -112,7 +136,9 @@ class Library extends EventEmitter {
     this.stop();
     for (const root of this.settings.data.folders) {
       try {
-        const watcher = fs.watch(root, { recursive: true }, () => this.schedule(1000));
+        // A whole disk changes all the time where Windows and the programs write (AppData, Windows):
+        // those changes start no scan.
+        const watcher = fs.watch(root, { recursive: true }, (event, name) => !skippedChange(root, name) && this.schedule(1000));
         watcher.on('error', (error) => console.error(`Watcher ${root}:`, error.message));
         this.watchers.push(watcher);
       } catch (error) {
@@ -514,4 +540,4 @@ class Library extends EventEmitter {
   }
 }
 
-module.exports = { Library, fingerprint, walk, freeName, idOf, inside, kindOf, systemFile, EXTENSIONS, VIDEOS, IMAGES };
+module.exports = { Library, fingerprint, walk, skippedDir, skippedChange, freeName, idOf, inside, kindOf, systemFile, EXTENSIONS, VIDEOS, IMAGES };
