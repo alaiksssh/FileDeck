@@ -196,6 +196,12 @@ export function openMenu({ x, y, title, items }) {
 window.addEventListener('popstate', () => {
   if (ignoredPops > 0) {
     ignoredPops -= 1;
+    // Something opened while this back was on its way (a menu closed, the editor opened from it): the
+    // back took the entry it had made, so it gets one again, else the next back would leave the page.
+    if (layers.length && !ignoredPops) {
+      armed = Boolean(history.state?.shelf);
+      arm();
+    }
     return;
   }
   armed = false;

@@ -47,7 +47,39 @@ export function listHead(library) {
         onClick: first ? () => library.setSort(library.sort === first && second !== first ? second : first) : undefined,
       }, label, on && icon('down'));
     }),
-    h('span', { class: 'list-col list-tags' }, t('lib.tags')));
+    h('span', { class: 'list-col list-tags' }, t('lib.tags')),
+    h('span', { class: 'list-more' }));
+}
+
+/** The button at the end of a row: the menu of the file or folder, as a right click opens it. */
+const moreButton = () => h('button', { class: 'btn ghost icon-only list-more', title: t('lib.more'), tabindex: -1 }, icon('more'));
+
+/**
+ * A folder in the list of a folder (the list is then a file explorer): a click opens it. `up` is the
+ * line that goes back to the parent. `count` is how many files it holds, its folders included.
+ */
+export function folderRow({ dir, name, count, up = false, onOpen, onMenu }) {
+  return h('div', {
+    class: `list-row dir-row ${up ? 'up' : ''}`,
+    role: 'row',
+    tabindex: 0,
+    'data-folder': dir,
+    title: dir,
+    onClick: (event) => (event.target.closest('.list-more') ? onMenu(event) : onOpen()),
+    onKeydown: (event) => {
+      if (event.key === 'Enter') onOpen();
+    },
+    onContextmenu: (event) => (up ? event.preventDefault() : onMenu(event)),
+  },
+  h('span', { class: 'list-thumb file-thumb folder-thumb' }, icon(up ? 'back' : 'folder')),
+  h('span', { class: 'list-col list-title' }, h('b', {}, up ? '..' : name)),
+  h('span', { class: 'list-col list-folder' }),
+  h('span', { class: 'list-col list-duration' }),
+  h('span', { class: 'list-col list-size' }, up ? '' : t('lib.fileCount', { count })),
+  h('span', { class: 'list-col list-quality' }),
+  h('span', { class: 'list-col list-date' }),
+  h('span', { class: 'list-col list-tags' }),
+  up ? h('span', { class: 'list-more' }) : moreButton());
 }
 
 export function listRow(library, clip, handlers) {
@@ -66,13 +98,16 @@ export function listRow(library, clip, handlers) {
     alt: '',
     onError: (event) => event.target.remove(),
   })),
-  h('span', { class: 'list-col list-title' }, clip.favorite && icon('heartOn'), h('b', {}, format.title(clip))),
+  // Any other file shows its extension, as an explorer does: server.properties is not server.json.
+  h('span', { class: 'list-col list-title' }, clip.favorite && icon('heartOn'), h('b', {}, format.title(clip),
+    clip.kind === 'file' && !clip.title && clip.ext && h('span', { class: 'list-ext' }, `.${clip.ext}`))),
   h('span', { class: 'list-col list-folder', title: clip.dir }, folderName(clip)),
   h('span', { class: 'list-col list-duration' }, clip.kind === 'video' ? format.duration(clip.duration) : icon(kindIcon(clip))),
   h('span', { class: 'list-col list-size' }, format.bytes(clip.size)),
   h('span', { class: 'list-col list-quality' }, quality(clip)),
   h('span', { class: 'list-col list-date' }, format.when(clip.date)),
-  h('span', { class: 'list-col list-tags' }, clip.tags.map((tag) => `#${tag}`).join(' ')));
+  h('span', { class: 'list-col list-tags' }, clip.tags.map((tag) => `#${tag}`).join(' ')),
+  moreButton());
 }
 
 const row = (label, value) => value !== '' && value !== null && value !== undefined

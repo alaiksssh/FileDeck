@@ -225,7 +225,8 @@ export function createOrganizer(app) {
 
   /** The file itself, saved on this device by the browser. */
   function download(clip) {
-    const link = h('a', { href: `media/${clip.id}?${clip.key}`, download: `${clip.name}.${clip.ext}`, hidden: true });
+    // download=1: the PC sends it as a file to keep, even a text or a video the browser would show.
+    const link = h('a', { href: `media/${clip.id}?${clip.key}&download=1`, download: `${clip.name}.${clip.ext}`, hidden: true });
     document.body.append(link);
     link.click();
     link.remove();
@@ -252,7 +253,7 @@ export function createOrganizer(app) {
       single && row({ icon: 'pencil', label: t('lib.renameFile'), onClick: then(() => rename(single)) }),
       single && h('a', {
         class: 'row',
-        href: `media/${single.id}?${single.key}`,
+        href: `media/${single.id}?${single.key}&download=1`,
         download: `${single.name}.${single.ext}`,
         onClick: () => sheet.close(),
       }, icon('download'), h('span', { class: 'row-label' }, t('phone.downloadHere'))),

@@ -3,7 +3,7 @@
 // a link to install it), the files shown and selected, and the free space of the disks that hold the
 // library. Progress only moves its bar.
 import { h, icon, call } from './dom.js';
-import { t, bytes } from './i18n.js';
+import { t, bytes, decimal } from './i18n.js';
 import { openUpdate, installFromStatus, onUpdateShare, updateShare } from './update.js';
 
 export function createStatus(app, el) {
@@ -27,12 +27,15 @@ export function createStatus(app, el) {
     icon('refresh'), text);
 
   function render() {
-    const { scanned, disks = [], update } = app.state;
-    const key = JSON.stringify([scanned, disks, job?.label, texts, update]);
+    const { scanned, scan, disks = [], update } = app.state;
+    const key = JSON.stringify([scanned, scan, disks, job?.label, texts, update]);
     if (key === shown) return;
     shown = key;
     el.replaceChildren(...[
-      !scanned && busy(t('lib.reading')),
+      // A scan after the first one shows too: adding a whole disk takes a long time to read.
+      scan?.root ? busy(t('lib.readingFolder', { folder: scan.root }))
+        : scan?.total ? busy(t('lib.readingFiles', { done: decimal(scan.done, 0), total: decimal(scan.total, 0) }))
+          : !scanned && busy(t('lib.reading')),
       job && h('span', { class: 'status-item status-job' },
         h('span', { class: 'status-name' }, job.label), h('span', { class: 'status-bar' }, bar), percent, cancel),
       h('span', { class: 'grow' }),

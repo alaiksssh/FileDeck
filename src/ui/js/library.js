@@ -12,7 +12,8 @@ import { startDrag } from './dragDrop.js';
 import { t, language } from './i18n.js';
 import { shuffled } from '/shared/playback.mjs';
 import { Preview } from './preview.js';
-import { listHead, listRow, infoPanel, thumbSrc, viewable, usable, kindIcon, kindName } from './clipViews.js';
+import { listHead, listRow, folderRow, infoPanel, thumbSrc, viewable, usable, kindIcon, kindName } from './clipViews.js';
+import { editable as textual } from '/shared/fileTypes.mjs';
 import { openPalette } from './palette.js';
 import { lockFiles, setFolder, unlock, lockAgain } from './privacy.js';
 
@@ -20,7 +21,13 @@ import { lockFiles, setFolder, unlock, lockAgain } from './privacy.js';
 const editable = (clip) => clip.kind === 'video' && !clip.busy && !clip.broken && Boolean(clip.key);
 
 /** What a dragged file can be dropped on. */
-const CLIP_TARGETS = '.rail .folder-node, .subfolders .subfolder, .rail .game.category, .rail .tags .tag, .rail .game.favorites';
+const CLIP_TARGETS = '.rail .folder-node, .subfolders .subfolder, .dir-row, .rail .game.category, .rail .tags .tag, .rail .game.favorites';
+// Files drawn at once; more come as the page is scrolled down. A whole disk holds tens of thousands.
+const PAGE = 300;
+/** Whether a text editor file is one: a document of the editor, not a video. */
+const isText = (clip) => clip.kind === 'file' && textual(clip.ext) && !clip.busy && Boolean(clip.key);
+/** The same folder, written with or without a closing backslash. */
+const sameDir = (a, b) => lower(a).replace(/\\+$/, '') === lower(b).replace(/\\+$/, '');
 
 const VIEWS = [
   { id: 'all', label: t('lib.all'), title: t('lib.allMedia'), match: () => true },
@@ -113,6 +120,7 @@ export class Library {
       spellcheck: 'false',
       onInput: () => {
         this.filter.query = this.search.value;
+        this.limit = PAGE;
         this.render();
         this.content.scrollTop = 0;
         this.suggestTags();
@@ -193,6 +201,20 @@ export class Library {
     };
     this.infoButton = button({ icon: 'info', title: t('info.toggleKey'), class: 'ghost', onClick: () => this.toggleInfo() });
     this.bar = h('div', { class: 'selection', hidden: true });
+    // What a folder offers, as the file manager of a server panel: a new file, a new folder, files sent in.
+    this.folderActions = h('div', { class: 'folder-actions', hidden: true },
+      button({ icon: 'filePlus', title: t('files.newFile'), class: 'ghost', onClick: () => this.newFile(this.pageFolder()) }),
+      button({ icon: 'folderPlus', title: t('folders.new'), class: 'ghost', onClick: () => this.newFolder(this.pageFolder()) }),
+      button({ icon: 'upload', title: t('files.send'), class: 'ghost', onClick: () => this.sendFiles(this.pageFolder()) }));
+    this.limit = PAGE;
+    // The end of the page: once in sight, the next files are drawn.
+    this.moreMark = h('div', { class: 'more-files' }, t('lib.loadingMore'));
+    this.moreWatch = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting) || this.visible.length <= this.limit) return;
+      this.limit += PAGE;
+      this.renderContent();
+    }, { root: this.content, rootMargin: '900px' });
+    this.moreWatch.observe(this.moreMark);
     const version = h('small', { class: 'version' });
     this.app.subscribe(() => {
       version.textContent = this.app.state.version ? `v${this.app.state.version}` : '';
@@ -210,6 +232,7 @@ export class Library {
       h('main', { class: 'main' },
         h('div', { class: 'view-head' },
           h('div', { class: 'view-title' }, this.heading, this.summary),
+          this.folderActions,
           h('div', { class: 'search' }, icon('search'), this.search, this.clearSearch, this.suggestions),
           this.kindFilter,
           button({ icon: 'shuffle', title: t('lib.randomVideo'), class: 'ghost random', onClick: () => this.openRandomVideo() }),
@@ -242,6 +265,7 @@ export class Library {
     this.layout = layout;
     store('layout', layout);
     this.shown = null;
+    this.limit = PAGE;
     this.paintLayout();
     this.render();
   }
@@ -278,9 +302,11 @@ export class Library {
     const inView = VIEWS.find((v) => v.id === view).match;
     const found = searcher(query, format.title);
     const [, , wanted] = KINDS[kind];
+    const alone = this.explorer;
     return this.app.state.clips.filter((clip) => {
       if (!inView(clip) || !wanted(clip)) return false;
-      if (folder && !within(clip.path, folder)) return false;
+      // The list of a folder holds its own files only: its folders are lines of their own.
+      if (folder && (alone ? !sameDir(clip.dir, folder) : !within(clip.path, folder))) return false;
       if (categories.length && !categories.includes(clip.category)) return false;
       if (tags.length && !tags.some((tag) => clip.tags.includes(tag))) return false;
       return found(clip);
@@ -404,6 +430,15 @@ export class Library {
     this.setFilter({ ...NO_FILTER });
   }
 
+  /**
+   * The list of a folder is a file explorer, as that of a server panel: its folders, then its own
+   * files. A search, a category or a tag looks through the folders below it, as the grid always does.
+   */
+  get explorer() {
+    const { view, folder, categories, tags, query } = this.filter;
+    return this.layout === 'list' && Boolean(folder) && view === 'all' && !categories.length && !tags.length && !query.trim();
+  }
+
   get filtered() {
     const { view, folder, categories, tags, kind, query } = this.filter;
     return view !== 'all' || folder || categories.length || tags.length || kind !== 'any' || query.trim();
@@ -435,6 +470,7 @@ export class Library {
   setFilter(change) {
     Object.assign(this.filter, change);
     this.selected.clear();
+    this.limit = PAGE;
     this.render();
     this.content.scrollTop = 0;
   }
@@ -482,6 +518,7 @@ export class Library {
     const { filter } = this;
     const { categories = [], categoryLooks, tagColors, tree = [] } = this.app.state;
     const counts = this.folderCounts(clips, tree);
+    this.counts = counts;
     // Rebuilding would lose the hover of the pointer on each scan.
     const state = JSON.stringify([[...tags], filter, categories, categoryLooks, tagColors, tree, [...counts],
       clips.length, categories.map((name) => clips.filter((clip) => clip.category === name).length),
@@ -638,9 +675,16 @@ export class Library {
     const node = folder && flatten(this.app.state.tree || []).find((item) => lower(item.node.path) === lower(folder))?.node;
     const roots = (this.app.state.tree || []).map((item) => lower(item.path));
     const parent = node && !roots.includes(lower(node.path)) ? node.path.replace(/[\\/][^\\/]+$/, '') : null;
-    const shown = JSON.stringify([folder, node?.children.map((child) => child.path), parent]);
+    // The list of a folder shows its folders as lines: no tiles above it.
+    const alone = this.explorer;
+    const shown = JSON.stringify([folder, node?.children.map((child) => child.path), parent, alone]);
     if (shown === this.subShown) return;
     this.subShown = shown;
+    if (alone) {
+      this.subfolders.hidden = true;
+      this.subfolders.replaceChildren();
+      return;
+    }
     const tile = (dir, label, symbol, extra = '') => h('button', {
       class: `subfolder ${extra}`,
       'data-folder': dir,
@@ -856,7 +900,12 @@ export class Library {
 
   async importFiles(paths, dir, patch) {
     const { ok, value } = await call('importFiles', paths, dir, patch);
-    if (!ok || value?.canceled) return;
+    if (ok) this.reportImport(value);
+  }
+
+  /** What a copy of files into the library did. */
+  reportImport(value) {
+    if (!value || value.canceled) return;
     const { copied, known, failed } = value;
     if (copied) toast(t('import.copied', { count: copied, name: nameOf(value.dir) }));
     else if (known && !failed.length) toast(t('import.known', { count: known }));
@@ -955,7 +1004,10 @@ export class Library {
     const main = named || (tags.length ? '' : current.title || current.label);
     const tagged = tags.map((tag) => `#${tag}`).join(', ');
     const symbol = (folder && 'folder') || (categories.length === 1 && categoryIcon(this.app.state, categories[0])) || (categories.length && 'category');
-    this.heading.replaceChildren(...[symbol && icon(symbol), [main, tagged].filter(Boolean).join(' · ')].filter(Boolean));
+    // A folder shows its path from the folder of the library: each part opens that folder.
+    const title = folder ? this.crumbs(folder, tagged) : [main, tagged].filter(Boolean).join(' · ');
+    this.heading.replaceChildren(...[symbol && icon(symbol), title].filter(Boolean));
+    this.folderActions.hidden = !this.pageFolder();
     this.heading.classList.toggle('folder', Boolean(symbol));
     this.heading.dataset.tip = folder || this.heading.textContent;
     this.summary.textContent = [count, total > 0 && format.duration(total), format.bytes(size), kind !== 'any' && KINDS[kind][0]]
@@ -964,7 +1016,9 @@ export class Library {
     const groups = new Map();
     const byDay = this.sort === 'newest' || this.sort === 'oldest';
     const byFolder = this.sort === 'folder';
-    for (const clip of this.visible) {
+    const page = this.visible.slice(0, this.limit);
+    const folders = this.folderLines();
+    for (const clip of page) {
       let key = '';
       if (byDay) key = format.day(clip.date);
       else if (byFolder) key = clip.dir;
@@ -973,20 +1027,29 @@ export class Library {
     }
 
     // Scans repeat while files are copied: rebuilding would lose double-clicks and previews.
-    const shown = JSON.stringify([this.layout, this.sort, this.visible, this.app.state.scanned, [...groups.keys()],
-      this.app.state.categories, this.app.state.categoryLooks, this.app.state.tagColors, !this.visible.length && this.filter]);
+    const shown = JSON.stringify([this.layout, this.sort, page, this.visible.length, this.app.state.scanned, [...groups.keys()],
+      this.app.state.categories, this.app.state.categoryLooks, this.app.state.tagColors, !this.visible.length && this.filter,
+      folders.map(({ dir, count }) => [dir, count])]);
     if (shown === this.shown) return;
     this.shown = shown;
     this.cards.clear();
     const scroll = this.content.scrollTop;
     let views = [this.empty()];
-    if (this.visible.length && this.layout === 'list') {
-      views = [listHead(this), h('div', { class: 'list-body', role: 'rowgroup' }, this.visible.map((clip) => this.rowFor(clip)))];
-    } else if (this.visible.length) {
+    this.content.classList.toggle('explorer', this.explorer);
+    if ((page.length || folders.length) && this.layout === 'list') {
+      views = [listHead(this), h('div', { class: 'list-body', role: 'rowgroup' },
+        folders.map((line) => folderRow({
+          ...line,
+          onOpen: () => this.openDir(line.dir),
+          onMenu: (event) => this.folderMenu(line.dir, event),
+        })),
+        page.map((clip) => this.rowFor(clip)))];
+    } else if (page.length) {
       views = [...groups].map(([name, clips]) => h('section', { class: 'day' },
         name && h('h3', { title: byFolder ? name : null }, byFolder ? nameOf(name) : name),
         h('div', { class: 'shelf' }, clips.map((clip) => this.cardFor(clip)))));
     }
+    if (this.visible.length > page.length) views.push(this.moreMark);
     this.content.replaceChildren(...views);
     this.paintSelection();
     this.content.scrollTop = scroll;
@@ -994,6 +1057,77 @@ export class Library {
     const previewed = this.preview && this.cards.get(this.preview.clip.id);
     if (previewed) this.preview.moveTo(previewed.querySelector('.thumb'));
     else this.stopPreview();
+  }
+
+  /** The lines of folders of the list of a folder: the one above (but over a folder of the library), then those inside. */
+  folderLines() {
+    if (!this.explorer) return [];
+    const { folder } = this.filter;
+    const tree = this.app.state.tree || [];
+    const node = flatten(tree).find((item) => sameDir(item.node.path, folder))?.node;
+    if (!node) return [];
+    const root = tree.some((item) => sameDir(item.path, folder));
+    const parent = root ? null : node.path.replace(/[\\/][^\\/]+$/, '');
+    const children = [...node.children].sort((a, b) => compare(a.name, b.name));
+    return [
+      parent && { dir: parent, name: nameOf(parent), up: true, count: 0 },
+      ...children.map((child) => ({ dir: child.path, name: child.name, count: this.counts?.get(lower(child.path)) || 0 })),
+    ].filter(Boolean);
+  }
+
+  /** The path of `folder` from the folder of the library it is in, as buttons. */
+  crumbs(folder, tagged) {
+    const separator = () => {
+      const el = icon('next');
+      el.classList.add('crumb-sep');
+      return el;
+    };
+    const roots = (this.app.state.tree || []).map((node) => node.path);
+    const root = roots.filter((dir) => sameDir(dir, folder) || within(folder, dir)).sort((a, b) => b.length - a.length)[0];
+    const dirs = [root || folder];
+    if (root) {
+      for (const part of folder.slice(root.length).split(/[\\/]/).filter(Boolean)) {
+        dirs.push(`${dirs.at(-1).replace(/[\\/]+$/, '')}\\${part}`);
+      }
+    }
+    const parts = dirs.flatMap((dir, i) => {
+      const last = i === dirs.length - 1;
+      const name = i === 0 ? nameOf(dir).replace(/[\\/]+$/, '') : nameOf(dir);
+      return [
+        i > 0 && separator(),
+        last
+          ? h('span', { class: 'crumb here' }, name)
+          : h('button', { class: 'crumb', 'data-folder': dir, title: dir, onClick: () => this.openDir(dir) }, name),
+      ];
+    });
+    return h('span', { class: 'crumbs' }, ...parts, tagged && h('span', { class: 'crumb here' }, `· ${tagged}`));
+  }
+
+  /** A new empty file in `dir`, opened in the text editor. A name without a dot becomes a .txt. */
+  async newFile(dir) {
+    if (!dir) return;
+    const name = await askText({
+      title: t('files.newFile'),
+      symbol: 'filePlus',
+      text: t('files.newFileText', { name: nameOf(dir) }),
+      value: '.txt',
+      action: t('common.create'),
+    });
+    if (!name?.trim() || name.trim() === '.txt') return;
+    const clean = name.trim().includes('.') ? name.trim() : `${name.trim()}.txt`;
+    const { ok, value } = await call('createFile', dir, clean);
+    if (!ok) return;
+    toast(t('files.made', { name: clean }));
+    const clip = this.app.clip(value);
+    if (clip && isText(clip)) this.app.editText(clip);
+    else this.focusCard(value);
+  }
+
+  /** Files chosen in a window of Windows, copied into `dir`. */
+  async sendFiles(dir) {
+    if (!dir) return;
+    const { ok, value } = await call('pickImport', dir);
+    if (ok && value) this.reportImport(value);
   }
 
   empty() {
@@ -1098,8 +1232,8 @@ export class Library {
   /** Clicks, menu and drag of a file, the same for a card and a row of the list. */
   clipHandlers(clip, shown) {
     return {
-      onClick: (event) => this.click(clip, event),
-      onDblclick: () => this.open(clip.id),
+      onClick: (event) => (event.target.closest('.list-more') ? this.menu(clip, event) : this.click(clip, event)),
+      onDblclick: (event) => !event.target.closest('.list-more') && this.open(clip.id),
       onFocus: () => { this.focused = clip.id; },
       onContextmenu: (event) => this.menu(clip, event),
       onPointerdown: (event) => {
@@ -1335,7 +1469,13 @@ export class Library {
       ...place,
       title: one ? format.title(clip) : t('lib.fileCount', { count: clips.length }),
       items: [
-        one && usable(clip) && { icon: openIcon(clip), label: clip.kind === 'file' ? t('lib.openWith') : t('lib.open'), hint: t('key.enter'), run: () => this.open(clip.id) },
+        one && isText(clip) && { icon: 'fileText', label: t('files.editText'), hint: t('key.enter'), run: () => this.app.editText(clip) },
+        one && usable(clip) && {
+          icon: openIcon(clip),
+          label: clip.kind === 'file' ? t('lib.openWith') : t('lib.open'),
+          hint: isText(clip) ? undefined : t('key.enter'),
+          run: () => (clip.kind === 'file' ? this.app.actions.openOutside(clip) : this.open(clip.id)),
+        },
         one && editable(clip) && { icon: 'scissors', label: t('lib.edit'), hint: hintOf('edit'), run: () => this.edit(clip.id) },
         {
           icon: 'heart',

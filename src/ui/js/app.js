@@ -1,4 +1,4 @@
-import { call } from './dom.js';
+import { call, icon, toast } from './dom.js';
 import { createActions } from './actions.js';
 import { Library } from './library.js';
 import { Viewer } from './viewer.js';
@@ -10,8 +10,19 @@ import { createStatus } from './status.js';
 import { openPalette } from './palette.js';
 import { announceUpdate } from './update.js';
 import { askOrphans } from './privacy.js';
+import { openTextEditor } from '/shared/textEditor.mjs';
+import { editable } from '/shared/fileTypes.mjs';
+import { confirmAction } from './dialogs.js';
+import { t } from './i18n.js';
 
 const listeners = new Set();
+
+/** The value of a call of the bridge, or its error thrown: the text editor shows it itself. */
+async function bridged(promise) {
+  const { value, error } = await promise;
+  if (error) throw new Error(error);
+  return value;
+}
 
 const app = {
   // `rawState` is what the main process sends (locked things are already left out there); `state`
@@ -31,14 +42,50 @@ const app = {
   /** A double-click shows the file alone; a video starts playing at once, from `start` if given. */
   openClip(id, order, start = 0, options = {}) {
     const clip = this.clip(id);
-    // Neither a video nor a picture: its own Windows program opens it, as a double-click in the Explorer.
+    // A text or code file opens in the editor of FileDeck; any other file in its own Windows program,
+    // as a double-click in the Explorer.
     if (clip?.kind === 'file') {
-      if (!clip.busy) this.actions.openOutside(clip);
+      if (clip.busy) return;
+      if (editable(clip.ext) && clip.key) this.editText(clip);
+      else this.actions.openOutside(clip);
       return;
     }
     if (!clip || clip.busy || !clip.key || (clip.broken && clip.kind !== 'image')) return;
     library.stopPreview();
     viewer.open(clip, order, start, options);
+  },
+
+  /** The text editor over the library, for a text or code file. */
+  async editText(clip) {
+    if (this.editingText) return;
+    this.editingText = clip.id;
+    library.stopPreview();
+    try {
+      await openTextEditor({
+        file: { name: clip.name, ext: clip.ext, dir: clip.dir },
+        className: 'pc',
+        io: {
+          read: () => bridged(window.bridge.readText(clip.id)),
+          save: (text, options) => bridged(window.bridge.saveText(clip.id, text, options)),
+        },
+        ask: {
+          discard: () => confirmAction({
+            title: t('editorText.discardTitle'), text: t('editorText.discardText', { name: `${clip.name}.${clip.ext}` }),
+            action: t('editorText.discard'), symbol: 'fileText',
+          }),
+          overwrite: () => confirmAction({
+            title: t('editorText.conflictTitle'), text: t('editorText.conflictText', { name: `${clip.name}.${clip.ext}` }),
+            action: t('editorText.overwrite'), symbol: 'warning',
+          }),
+        },
+        icon,
+        t,
+        toast,
+      });
+    } finally {
+      this.editingText = null;
+      library.focusCard(clip.id);
+    }
   },
 
   closeViewer() {

@@ -9,11 +9,12 @@
 // taps to open and holds to choose several files.
 import {
   t, h, icon, button, toast, setLanguage, applyTheme, whenUnpaired, pushLayer, closeLast, openSheet, openMenu,
-  row, duration, baseName, samePath, desk, bytes, words, shown,
+  row, duration, baseName, samePath, desk, bytes, words, shown, api, act, askText, confirmAction,
 } from './kit.js';
 import { searcher } from '../../shared/search.mjs';
 import { categoryLook, tagColor } from '../../shared/looks.mjs';
-import { fileType } from '../../shared/fileTypes.mjs';
+import { fileType, editable } from '../../shared/fileTypes.mjs';
+import { openTextEditor } from '../../shared/textEditor.mjs';
 import { createOrganizer } from './organize.js';
 import { Viewer } from './viewer.js';
 
@@ -223,6 +224,12 @@ function viewExists(view) {
   return true;
 }
 
+/**
+ * The list of a folder is a file explorer, as in the app (1.7.0): its folders as lines, then its own
+ * files. A search or a kind of file looks through the folders below, as the grid always does.
+ */
+const explorer = () => app.layout === 'list' && app.view.type === 'folder' && !app.query && app.kind === 'all';
+
 /** The files of a view, before the kind, the search and the sort. A folder holds those of its folders. */
 function clipsOf(view) {
   const all = app.raw.clips;
@@ -230,7 +237,9 @@ function clipsOf(view) {
     case 'favorites': return all.filter((clip) => clip.favorite);
     case 'new': return all.filter((clip) => clip.isNew);
     case 'locked': return all.filter((clip) => clip.locked || clip.inLocked);
-    case 'folder': return all.filter((clip) => inside(clip.dir, view.path));
+    case 'folder': return explorer()
+      ? all.filter((clip) => lower(clip.dir) === lower(view.path))
+      : all.filter((clip) => inside(clip.dir, view.path));
     case 'category': return all.filter((clip) => clip.category === view.name);
     case 'tag': return all.filter((clip) => clip.tags.includes(view.name));
     default: return all;
@@ -368,7 +377,13 @@ function folderParts() {
   const parts = [];
   const node = findNode(app.raw.tree, app.view.path);
   const path = trail(app.view.path);
-  if (path.length > 1) {
+  const alone = explorer();
+  // The path, then what a folder offers, as the file manager of a server panel.
+  const tools = h('div', { class: 'folder-tools' },
+    button({ icon: 'filePlus', label: t('files.newFileShort'), class: 'ghost', onClick: () => newFile(app.view.path) }),
+    button({ icon: 'folderPlus', label: t('files.newFolderShort'), class: 'ghost', onClick: () => newFolder(node) }),
+    button({ icon: 'upload', label: t('files.sendShort'), class: 'ghost', onClick: () => sendFiles(app.view.path) }));
+  if (path.length > 1 || alone) {
     parts.push(h('nav', { class: 'crumbs', 'aria-label': t('lib.folders') }, ...path.map((step, i) => [
       i > 0 && icon('next'),
       h('button', {
@@ -378,8 +393,9 @@ function folderParts() {
       }, step.name),
     ])));
   }
+  parts.push(tools);
   const children = node?.children || [];
-  if (children.length) {
+  if (children.length && !alone) {
     parts.push(h('div', { class: 'subfolders' }, ...children.map((child) => h('button', {
       type: 'button',
       class: 'subfolder',
@@ -401,8 +417,9 @@ function renderContent() {
   observer?.disconnect();
   stopPreview();
   const parts = app.view.type === 'folder' ? folderParts() : [];
+  const folders = dirLines();
 
-  if (!files.length) {
+  if (!files.length && !folders.length) {
     let text = t('lib.nothing');
     if (!app.raw.scanned) text = t('lib.reading');
     else if (app.query) text = t('lib.nothingFor', { query: app.query });
@@ -416,7 +433,7 @@ function renderContent() {
   const order = files.map((clip) => clip.id);
   const list = app.layout === 'list';
   const holder = h('div', { class: list ? 'list' : 'days' });
-  if (list) holder.append(listHead());
+  if (list) holder.append(listHead(), ...folders.map(dirRow));
   parts.push(holder);
   ui.content.replaceChildren(...parts);
   const byDay = app.sort === 'newest' || app.sort === 'oldest';
@@ -467,6 +484,8 @@ const thumbSrc = (clip) => `thumb/${clip.id}?${clip.key}${clip.thumb === null ||
 
 /** Whether the file can be opened: a video still being written, or unreadable, cannot. */
 const openable = (clip) => Boolean(clip.key) && !clip.busy && !(clip.broken && clip.kind === 'video');
+/** A text or code file: it opens in the text editor. */
+const isText = (clip) => clip.kind === 'file' && editable(clip.ext) && openable(clip);
 /** Whether the PC draws a picture of it. */
 const pictured = (clip) => clip.kind !== 'file' && openable(clip);
 const kindIcon = (clip) => ({ video: 'film', image: 'image' })[clip.kind] || fileType(clip.ext).icon;
@@ -569,7 +588,56 @@ function listHead() {
     h('span', { class: 'wide-col' }, t('list.folder')),
     h('span', {}, t('list.duration')),
     h('span', { class: 'wide-col' }, t('list.size')),
-    h('span', { class: 'wide-col' }, t('list.date')));
+    h('span', { class: 'wide-col' }, t('list.date')),
+    h('span', {}));
+}
+
+/** The button at the end of a line: the menu of the file or folder, for a finger as for a mouse. */
+const moreButton = (onOpen) => h('button', {
+  type: 'button',
+  class: 'list-more',
+  title: t('lib.more'),
+  'aria-label': t('lib.more'),
+  onClick: (event) => {
+    event.stopPropagation();
+    onOpen(event);
+  },
+  // A long press there is no choice of files.
+  onPointerdown: (event) => event.stopPropagation(),
+}, icon('more'));
+
+/** The folders of the list of a folder: the one above it (but over a folder of the library), then those inside. */
+function dirLines() {
+  if (!explorer()) return [];
+  const node = findNode(app.raw.tree, app.view.path);
+  if (!node) return [];
+  const isRoot = app.raw.tree.some((root) => samePath(root.path, node.path));
+  const path = trail(node.path);
+  const parent = !isRoot && path.length > 1 ? path.at(-2) : null;
+  const children = [...node.children].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  return shown(parent && { node: parent, up: true }, ...children.map((child) => ({ node: child })));
+}
+
+function dirRow({ node, up = false }) {
+  const go = () => !app.touchSelecting && goTo({ type: 'folder', path: node.path }, { push: !wideScreen.matches && !up });
+  const count = app.counts.get(lower(node.path)) || 0;
+  const el = h('div', { class: `list-row dir-row ${up ? 'up' : ''}`, tabindex: 0, 'data-folder': node.path, title: node.path },
+    h('span', { class: 'list-thumb' }, icon(up ? 'back' : node.locked ? 'lock' : 'folder')),
+    h('b', {}, up ? '..' : node.name),
+    h('span', { class: 'dim wide-col' }),
+    h('span', { class: 'dim' }, up ? '' : t('lib.fileCount', { count })),
+    h('span', { class: 'dim wide-col' }),
+    h('span', { class: 'dim wide-col' }),
+    up ? h('span', {}) : moreButton(() => folderMenu(node)));
+  el.addEventListener('click', go);
+  el.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') go();
+  });
+  el.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    if (!up) folderMenu(node);
+  });
+  return el;
 }
 
 function listRow(clip, order) {
@@ -577,11 +645,18 @@ function listRow(clip, order) {
     h('span', { class: 'list-thumb' }, pictured(clip)
       ? h('img', { src: thumbSrc(clip), alt: '', loading: 'lazy', onError: (event) => event.target.remove() })
       : icon(kindIcon(clip))),
-    h('b', {}, clip.favorite && icon('heartOn'), clip.title || clip.name),
+    // Any other file shows its extension, as an explorer does.
+    h('b', {}, clip.favorite && icon('heartOn'), clip.title || clip.name,
+      clip.kind === 'file' && !clip.title && clip.ext && h('span', { class: 'list-ext' }, `.${clip.ext}`)),
     h('span', { class: 'dim wide-col', title: clip.dir }, baseName(clip.dir)),
     h('span', { class: 'dim' }, clip.kind === 'video' ? duration(clip.duration) : (clip.ext || '').toUpperCase()),
     h('span', { class: 'dim wide-col' }, bytes(clip.size)),
-    h('span', { class: 'dim wide-col' }, shortDate(clip.date)));
+    h('span', { class: 'dim wide-col' }, shortDate(clip.date)),
+    moreButton((event) => {
+      if (!app.selected.has(clip.id)) select([clip.id]);
+      const box = event.currentTarget.getBoundingClientRect();
+      clipMenu({ clientX: box.left, clientY: box.bottom }, order);
+    }));
   el.querySelector('b .icon')?.classList.add('liked');
   handlers(el, clip, order, null);
   return el;
@@ -592,7 +667,8 @@ function handlers(el, clip, order, thumb) {
   const open = () => {
     if (!openable(clip)) return;
     stopPreview();
-    viewer.open(clip.id, order);
+    if (isText(clip)) editText(clip);
+    else viewer.open(clip.id, order);
   };
   if (desk) {
     el.addEventListener('click', (event) => {
@@ -758,8 +834,12 @@ function clipMenu(event, order) {
     y: event.clientY,
     title: one ? one.title || one.name : t('lib.selected', { count: clips.length }),
     items: [
+      one && isText(one) && { icon: 'fileText', label: t('files.editText'), hint: t('key.enter'), run: () => editText(one) },
       one && openable(one) && {
-        icon: { video: 'play', image: 'image' }[one.kind] || 'openWith', label: t('lib.open'), hint: t('key.enter'), run: () => viewer.open(one.id, order),
+        icon: { video: 'play', image: 'image' }[one.kind] || 'openWith',
+        label: isText(one) ? t('phone.seeText') : t('lib.open'),
+        hint: isText(one) ? undefined : t('key.enter'),
+        run: () => viewer.open(one.id, order),
       },
       { icon: 'heart', label: clips.every((item) => item.favorite) ? t('lib.unfavorite') : t('lib.addFavorite'), run: () => organizer.favorite(ids) },
       one && { icon: 'pencil', label: t('lib.renameFile'), hint: 'F2', run: () => organizer.rename(one) },
@@ -777,6 +857,139 @@ function clipMenu(event, order) {
       { icon: 'trash', label: t('lib.trash'), hint: t('key.delete'), danger: true, run: () => organizer.trash(ids, endSelection) },
     ],
   });
+}
+
+/** The value of a call of the PC, or its error thrown: the text editor shows it itself. */
+async function asked(name, body) {
+  const { ok, value, error } = await api(name, body);
+  if (!ok) throw new Error(error);
+  return value;
+}
+
+/**
+ * The text editor of the app, over the page. The back button of the phone closes it, asking first
+ * when a change is not saved; it stays open if the answer is no.
+ */
+async function editText(clip) {
+  if (document.querySelector('.te-layer')) return;
+  const full = `${clip.name}.${clip.ext}`;
+  let closeEditor = null;
+  let popLayer = null;
+  const guard = () => {
+    popLayer = pushLayer(async () => {
+      popLayer = null;
+      if (closeEditor && !(await closeEditor())) guard();
+    });
+  };
+  guard();
+  await openTextEditor({
+    file: { name: clip.name, ext: clip.ext, dir: clip.dir },
+    className: 'phone',
+    io: {
+      read: () => asked('readText', { id: clip.id }),
+      save: (text, options) => asked('saveText', { id: clip.id, text, ...options }),
+    },
+    ask: {
+      discard: () => confirmAction({
+        title: t('editorText.discardTitle'), text: t('editorText.discardText', { name: full }), action: t('editorText.discard'), danger: true,
+      }),
+      overwrite: () => confirmAction({
+        title: t('editorText.conflictTitle'), text: t('editorText.conflictText', { name: full }), action: t('editorText.overwrite'), danger: true,
+      }),
+    },
+    icon,
+    t,
+    toast,
+    onDownload: () => organizer.download(app.clip(clip.id) || clip),
+    onReady: ({ close }) => { closeEditor = close; },
+  });
+  closeEditor = null;
+  popLayer?.();
+}
+
+/** The file of `id` once the state of the PC holds it (a file just made). */
+async function arrived(id) {
+  for (let tries = 0; tries < 20 && !app.clip(id); tries += 1) {
+    await app.refresh();
+    if (!app.clip(id)) await new Promise((resolve) => { setTimeout(resolve, 250); });
+  }
+  return app.clip(id);
+}
+
+/** A new empty file in the folder, opened in the editor. A name without a dot becomes a .txt. */
+async function newFile(dir) {
+  const name = await askText({
+    title: t('files.newFile'), text: t('files.newFileText', { name: baseName(dir) }), label: t('phone.name'), value: '.txt', action: t('common.create'),
+  });
+  if (!name || !name.trim() || name.trim() === '.txt') return;
+  const clean = name.trim().includes('.') ? name.trim() : `${name.trim()}.txt`;
+  const { ok, value } = await act('createFile', { dir, name: clean });
+  if (!ok) return;
+  toast(t('files.made', { name: clean }));
+  const clip = await arrived(value);
+  if (clip && isText(clip)) editText(clip);
+}
+
+async function newFolder(node) {
+  if (!node) return;
+  const name = await askText({
+    title: t('folders.new'), text: t('folders.newText', { name: node.name || baseName(node.path) }), label: t('phone.name'), action: t('common.create'),
+  });
+  if (!name || !name.trim()) return;
+  const { ok } = await act('createFolder', { parent: node.path, name: name.trim() });
+  if (!ok) return;
+  await app.refresh();
+  toast(t('folders.made', { name: name.trim() }));
+}
+
+/** Files of this device sent into the folder, one after the other, with a bar of their progress. */
+function sendFiles(dir) {
+  const input = h('input', { type: 'file', multiple: true, hidden: true });
+  input.addEventListener('change', async () => {
+    const files = [...input.files];
+    input.remove();
+    if (!files.length) return;
+    const total = files.reduce((sum, file) => sum + file.size, 0) || 1;
+    const fill = h('i');
+    const label = h('span', {}, t('files.sending', { count: files.length }));
+    const bar = h('div', { class: 'upload-bar', role: 'status' }, label, h('span', { class: 'upload-track' }, fill));
+    document.body.append(bar);
+    let done = 0;
+    let sent = 0;
+    const failed = [];
+    for (const file of files) {
+      try {
+        await new Promise((resolve, reject) => {
+          const request = new XMLHttpRequest();
+          request.open('POST', `api/upload?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}`);
+          request.setRequestHeader('X-Shelf', '1');
+          request.upload.addEventListener('progress', (event) => {
+            fill.style.width = `${Math.round(((done + event.loaded) / total) * 100)}%`;
+          });
+          request.addEventListener('load', () => {
+            let answer = {};
+            try {
+              answer = JSON.parse(request.responseText);
+            } catch { /* An answer of HubStation in its place: FileDeck stopped. */ }
+            if (request.status === 200 && !('error' in answer)) resolve();
+            else reject(new Error(answer.error || t('phone.offline')));
+          });
+          request.addEventListener('error', () => reject(new Error(t('phone.offline'))));
+          request.send(file);
+        });
+        sent += 1;
+      } catch (error) {
+        failed.push(`${file.name}: ${error.message}`);
+      }
+      done += file.size;
+    }
+    bar.remove();
+    if (sent) toast(t('files.sent', { count: sent, name: baseName(dir) }));
+    if (failed.length) toast(failed[0], 'error');
+    app.refresh();
+  });
+  document.body.append(input);
+  input.click();
 }
 
 function folderMenu(node) {

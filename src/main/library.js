@@ -23,6 +23,8 @@ const SYSTEM_FILES = new Set(['desktop.ini', 'thumbs.db', 'ehthumbs.db', '.ds_st
 const systemFile = (name) => SYSTEM_FILES.has(name.toLowerCase()) || name.startsWith('~$');
 const SETTLE_MS = 4000;
 const SAMPLE_BYTES = 65536;
+// How often a long scan shows what it has read (showSoFar), in ms.
+const PROGRESS_MS = 3000;
 const PROBE_VERSION = 1; // Raise when probe() learns something, so that known files are read again.
 const MOVES_KEPT = 5000;
 // Folders that hold the files of programs, never media to sort.
@@ -102,6 +104,8 @@ class Library extends EventEmitter {
     this.scanning = null;
     this.dirty = false;
     this.timer = null;
+    this.progress = null; // { root, done, total } while a scan runs: the status bar shows it.
+    this.shownAt = 0;
   }
 
   start() {
@@ -152,77 +156,146 @@ class Library extends EventEmitter {
     return [...this.settings.data.folders].sort((a, b) => b.length - a.length).find((root) => inside(file, root)) || null;
   }
 
+  /**
+   * Shows what a long scan has read so far: a whole disk of games can hold tens of thousands of files,
+   * read for half an hour, and the page would stay empty until the end. Files read are shown, those not
+   * read yet keep their place from the scan before, and files gone are left out. At most every few
+   * seconds: each change sends the whole library to the page.
+   */
+  showSoFar(next, found) {
+    if (Date.now() - this.shownAt < PROGRESS_MS) return;
+    this.shownAt = Date.now();
+    const merged = new Map([...this.clips].filter(([id]) => found.has(id)));
+    for (const [id, clip] of next) merged.set(id, clip);
+    this.clips = merged;
+    this.emit('change');
+  }
+
   async scanOnce() {
     const found = new Map();
     const dirs = new Map();
     // Deepest root first: a nested root holds its own files.
     const roots = [...this.settings.data.folders].sort((a, b) => b.length - a.length);
+    this.shownAt = Date.now();
     for (const root of roots) {
       if (!fs.existsSync(root)) continue;
+      // Only the status bar changes while the folders are walked: "progress" says so to main.js.
+      this.progress = { root, done: 0, total: 0 };
+      this.emit('progress');
       const walked = await walk(root);
       dirs.set(root, walked.dirs.filter((dir) => this.rootOf(dir) === root));
       for (const file of walked.files) {
         if (!found.has(idOf(file))) found.set(idOf(file), { file, root });
       }
     }
+    // The folders are known long before their files are read: the tree shows them at once.
+    this.dirs = dirs;
 
     const next = new Map();
     const limit = limiter(6);
+    this.progress = { root: null, done: 0, total: found.size };
+    this.emit('progress');
+    // Files already known and unchanged are counted at once; only the others make a scan long.
+    const counted = () => {
+      this.progress.done += 1;
+      this.showSoFar(next, found);
+    };
     await Promise.all([...found].map(([id, { file, root }]) => limit(async () => {
       try {
-        const stat = await fs.promises.stat(file);
-        const kind = kindOf(file);
-        const base = {
-          id,
-          kind,
-          path: file,
-          root,
-          dir: path.dirname(file),
-          mtime: stat.mtimeMs,
-          name: path.parse(file).name,
-          ext: path.extname(file).slice(1).toLowerCase(),
-          size: stat.size,
-          date: guessDate(file, stat.mtimeMs),
-        };
-        const stamp = `${stat.size}:${stat.mtimeMs}`;
-        let info = this.index.data[id];
-        if (info?.stamp !== stamp || info.version !== PROBE_VERSION) {
-          if (info?.stamp !== stamp && (Math.abs(Date.now() - stat.mtimeMs) < SETTLE_MS || !stat.size)) {
-            next.set(id, { ...base, busy: true, duration: 0, audio: [] }); // Still being written.
-            return;
-          }
-          const key = await fingerprint(file, stat.size);
-          if (kind === 'file') {
-            // Nothing to read in it: ffprobe would take time over documents and archives for nothing.
-            info = { stamp, version: PROBE_VERSION, key, duration: 0, audio: [] };
-            this.index.data[id] = info;
-            this.index.save();
-            const { stamp: _, version, ...known } = info;
-            next.set(id, { ...base, ...known, stamp });
-            return;
-          }
-          try {
-            const probed = await probe(file);
-            // A picture has no length, even a GIF that moves: it shows as a picture.
-            info = { stamp, version: PROBE_VERSION, key, ...probed, ...(kind === 'image' ? { duration: 0, audio: [] } : {}) };
-            this.index.data[id] = info;
-            this.index.save();
-          } catch {
-            // Not cached, so it is probed again on the next scan.
-            info = { key, broken: true, duration: 0, audio: [] };
-          }
-        }
-        const { stamp: _, version, ...known } = info;
-        next.set(id, { ...base, ...known, stamp });
-      } catch {
-        // Moved, deleted or locked during the scan; a later event brings it back.
+        await this.readOne(next, id, file, root);
+      } finally {
+        counted();
       }
     })));
 
     this.clips = next;
     this.dirs = dirs;
+    this.progress = null;
     if ([...next.values()].some((clip) => clip.busy)) this.schedule(SETTLE_MS);
     this.emit('change');
+  }
+
+  /** One file of a scan, into `next`. */
+  async readOne(next, id, file, root) {
+    try {
+      const stat = await fs.promises.stat(file);
+      const kind = kindOf(file);
+      const base = {
+        id,
+        kind,
+        path: file,
+        root,
+        dir: path.dirname(file),
+        mtime: stat.mtimeMs,
+        name: path.parse(file).name,
+        ext: path.extname(file).slice(1).toLowerCase(),
+        size: stat.size,
+        date: guessDate(file, stat.mtimeMs),
+      };
+      const stamp = `${stat.size}:${stat.mtimeMs}`;
+      let info = this.index.data[id];
+      if (info?.stamp !== stamp || info.version !== PROBE_VERSION) {
+        // A file copied in is empty for an instant. But an empty file left alone stays empty: taken for
+        // one being written, it brought a new scan of the whole library every few seconds, for ever.
+        const settled = Math.abs(Date.now() - stat.mtimeMs) >= SETTLE_MS;
+        // An empty document is a file just made (a new text file): it is ready at once.
+        if (info?.stamp !== stamp && !settled && (stat.size || kind !== 'file')) {
+          next.set(id, { ...base, busy: true, duration: 0, audio: [] }); // Still being written.
+          return;
+        }
+        // Empty files all have the same content: each gets a key of its own, from its place.
+        const key = stat.size ? await fingerprint(file, stat.size) : `empty-${id}`;
+        if (kind === 'file') {
+          // Nothing to read in it: ffprobe would take time over documents and archives for nothing.
+          info = { stamp, version: PROBE_VERSION, key, duration: 0, audio: [] };
+          this.index.data[id] = info;
+          this.index.save();
+          const { stamp: _, version, ...known } = info;
+          next.set(id, { ...base, ...known, stamp });
+          return;
+        }
+        try {
+          const probed = await probe(file);
+          // A picture has no length, even a GIF that moves: it shows as a picture.
+          info = { stamp, version: PROBE_VERSION, key, ...probed, ...(kind === 'image' ? { duration: 0, audio: [] } : {}) };
+          this.index.data[id] = info;
+          this.index.save();
+        } catch {
+          // Not cached, so it is probed again on the next scan.
+          info = { key, broken: true, duration: 0, audio: [] };
+        }
+      }
+      const { stamp: _, version, ...known } = info;
+      next.set(id, { ...base, ...known, stamp });
+    } catch {
+      // Moved, deleted or locked during the scan; a later event brings it back.
+    }
+  }
+
+  /** The id a file of the library has, or will have once a scan finds it. */
+  idOf(file) {
+    return idOf(file);
+  }
+
+  /**
+   * A file FileDeck wrote again (the text editor): it keeps its favourite, tags, category and lock,
+   * which are kept by content, and the scan does not read it again. The details stay under the old
+   * content too: another copy of the file may still have it.
+   */
+  async rewritten(id) {
+    const clip = this.get(id);
+    const stat = await fs.promises.stat(clip.path);
+    const key = stat.size ? await fingerprint(clip.path, stat.size) : `empty-${id}`;
+    if (clip.key && key !== clip.key && this.meta.data[clip.key]) {
+      this.meta.data[key] = { ...this.meta.data[key], ...this.meta.data[clip.key], seen: true };
+      this.meta.save();
+    }
+    const stamp = `${stat.size}:${stat.mtimeMs}`;
+    this.index.data[id] = { stamp, version: PROBE_VERSION, key, duration: 0, audio: [] };
+    this.index.save();
+    this.clips.set(id, { ...clip, key, stamp, size: stat.size, mtime: stat.mtimeMs, busy: false });
+    this.emit('change');
+    return stat;
   }
 
   get(id) {

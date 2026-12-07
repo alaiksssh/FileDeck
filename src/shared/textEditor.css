@@ -1,0 +1,123 @@
+/* The text editor (textEditor.mjs), in the window and in the phone page. It takes the colours of the
+   page's theme (--bg, --surface, --text, --dim, --accent...), which both pages set. The textarea is
+   see-through over a coloured copy of its text: both must keep the same font, size and spacing. */
+.te-layer {
+  --te-font: 13.5px/1.6 ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  --te-pad: 12px;
+  position: fixed;
+  inset: var(--te-top, 0) 0 0 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #161618);
+  color: var(--text, #ececee);
+}
+.te-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  padding-top: calc(10px + env(safe-area-inset-top));
+  background: var(--surface, #1e1e21);
+  border-bottom: 1px solid var(--border, #ffffff14);
+}
+.te-file { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.te-file > svg { width: 22px; height: 22px; flex: none; color: var(--accent, #22d3ee); }
+.te-names { display: flex; flex-direction: column; min-width: 0; }
+.te-names b { display: flex; align-items: center; gap: 8px; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.te-names small { color: var(--dim, #9a9aa3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.te-dirty { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--warn, #fbbf24); }
+.te-dirty[hidden] { display: none; }
+.te-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+.te-tools svg, .te-find svg { width: 18px; height: 18px; }
+.te-save { gap: 6px; }
+
+.te-find {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  background: var(--surface-alt, #28282c);
+  border-bottom: 1px solid var(--border, #ffffff14);
+  color: var(--dim, #9a9aa3);
+}
+.te-find[hidden] { display: none; }
+.te-find-input { flex: 0 1 320px; min-width: 0; height: 32px; }
+.te-find-count { min-width: 64px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+
+.te-body { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.te-gutter, .te-paint, .te-input {
+  margin: 0;
+  font: var(--te-font);
+  letter-spacing: 0;
+  tab-size: 4;
+  white-space: pre;
+}
+.te-gutter {
+  flex: none;
+  min-width: 48px;
+  padding: var(--te-pad) 10px var(--te-pad) 12px;
+  border-right: 1px solid var(--border, #ffffff14);
+  background: var(--surface, #1e1e21);
+  color: var(--off, #56565d);
+  text-align: right;
+  user-select: none;
+  will-change: transform;
+}
+.te-scroll { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+.te-paint {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 100%;
+  padding: var(--te-pad) 16px;
+  color: var(--text, #ececee);
+  pointer-events: none;
+  will-change: transform;
+}
+.te-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: var(--te-pad) 16px;
+  border: 0;
+  outline: 0;
+  resize: none;
+  overflow: auto;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--accent, #22d3ee);
+}
+.te-input::selection { background: color-mix(in srgb, var(--accent, #22d3ee) 30%, transparent); color: transparent; }
+.te-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 5px 14px calc(5px + env(safe-area-inset-bottom));
+  background: var(--surface, #1e1e21);
+  border-top: 1px solid var(--border, #ffffff14);
+  color: var(--dim, #9a9aa3);
+  font-size: 12px;
+}
+
+/* The colours of the languages, lighter on dark themes and darker on the light one (the pages set
+   color-scheme with the theme). */
+.tk-key { color: var(--accent, #22d3ee); }
+.tk-str { color: light-dark(#15803d, #86efac); }
+.tk-num { color: light-dark(#b91c1c, #fca5a5); }
+.tk-bool { color: light-dark(#6d28d9, #c4b5fd); }
+.tk-kw { color: light-dark(#6d28d9, #c4b5fd); font-weight: 600; }
+.tk-com { color: var(--dim, #9a9aa3); font-style: italic; }
+.tk-sec { color: light-dark(#b45309, #fbbf24); font-weight: 600; }
+.tk-tag { color: light-dark(#be185d, #f9a8d4); }
+.tk-attr { color: light-dark(#b45309, #fbbf24); }
+.tk-err { color: light-dark(#dc2626, #f87171); }
+.tk-warn { color: light-dark(#b45309, #fbbf24); font-weight: 600; }
+
+/* A phone: the text large enough that Safari does not zoom in when it is touched. */
+@media (pointer: coarse) {
+  .te-layer { --te-font: 16px/1.5 ui-monospace, Menlo, monospace; }
+  .te-head { gap: 8px; padding-left: 10px; padding-right: 8px; }
+  .te-save span { display: none; }
+  .te-names small { display: none; }
+}

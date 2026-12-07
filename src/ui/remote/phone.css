@@ -316,7 +316,7 @@ body.selecting:not(.desk) .check-mark { display: grid; }
 .list { display: flex; flex-direction: column; gap: 2px; }
 .list-row {
   display: grid;
-  grid-template-columns: 64px minmax(0, 3fr) minmax(0, 1.4fr) 70px 70px 110px;
+  grid-template-columns: 64px minmax(0, 3fr) minmax(0, 1.4fr) 70px 70px 110px 34px;
   align-items: center;
   gap: 12px;
   padding: 5px 8px;
@@ -859,6 +859,55 @@ body.viewing #toasts { top: auto; bottom: calc(140px + env(safe-area-inset-botto
 @media (max-width: 899px) {
   .wide-only { display: none !important; }
   .viewer-sound .volume { display: none; }
-  .list-row { grid-template-columns: 64px minmax(0, 1fr) auto; }
+  .list-row { grid-template-columns: 52px minmax(0, 1fr) auto 34px; gap: 10px; }
+  .list-row .list-thumb { width: 52px; }
   .list-row .wide-col { display: none; }
 }
+
+/* The file manager of 1.7.0: a folder's list holds its folders as lines, each line has its "..." menu,
+   and a folder offers a new file, a new folder and files sent from here. */
+.list-ext { color: var(--dim); font-weight: 400; }
+.dir-row { cursor: pointer; }
+.dir-row .list-thumb { background: color-mix(in srgb, var(--accent) 14%, var(--surface-alt)); }
+.dir-row.up .list-thumb { background: var(--surface-alt); color: var(--dim); }
+.list-more {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--dim);
+  -webkit-tap-highlight-color: transparent;
+}
+.list-more .icon { width: 20px; height: 20px; }
+body.desk .list-more { opacity: 0; }
+body.desk .list-row:hover .list-more, body.desk .list-row.selected .list-more, body.desk .list-more:focus-visible { opacity: 1; }
+body.desk .list-more:hover { background: var(--hover); color: var(--text); }
+.list-head span:empty { display: block; }
+.folder-tools { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.folder-tools .btn { min-height: 34px; padding: 0 12px; border: 1px solid var(--border); font-size: 13px; }
+.folder-tools .btn .icon { width: 17px; height: 17px; }
+.upload-bar {
+  position: fixed;
+  right: 12px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  left: 12px;
+  z-index: 45;
+  display: grid;
+  gap: 8px;
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--surface-alt);
+  box-shadow: 0 6px 24px #0008;
+  font-size: 14px;
+}
+.upload-track { display: block; height: 6px; overflow: hidden; border-radius: 3px; background: var(--hover); }
+.upload-track i { display: block; width: 0; height: 100%; background: var(--accent); transition: width .2s; }
+/* The text editor: over the viewer and the page, under the sheets that ask before closing it. */
+.te-layer.phone { z-index: 15; }
+body.text-editing #toasts { top: auto; bottom: calc(40px + env(safe-area-inset-bottom)); }

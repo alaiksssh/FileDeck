@@ -19,6 +19,9 @@ const DEFAULT_PORT = 47811; // Taken by another program: any free port, the link
 const LINK_ID = 'filedeck';
 const IDLE_LOCK = 15 * 60e3;
 const BODY_LIMIT = 64 * 1024;
+// A text saved from the editor of the page: textFiles.js refuses more than 5 MB of text, which JSON
+// can make up to six times longer.
+const TEXT_BODY_LIMIT = 32 * 1024 * 1024;
 const PING_EVERY = 25e3; // Keeps the stream of changes open through HubStation and the phone.
 const LINK_CHECK = 30e3; // HubStation installed while FileDeck runs: the link is written within this.
 const DEVICE = /^[0-9a-f]{16}$/;
@@ -288,6 +291,15 @@ class Remote {
       case 'trash': return actions.trash(this.allowedIds(body.ids, session));
       case 'moveFiles': return actions.moveFiles(this.allowedIds(body.ids, session), this.allowedDir(body.dir, session));
       case 'createFolder': return actions.createFolder(this.allowedDir(body.parent, session), text(body.name));
+      // The text editor of the page, as that of the window.
+      case 'readText': return actions.readText(this.allowedIds([body.id], session)[0]);
+      case 'saveText': return actions.saveText(this.allowedIds([body.id], session)[0], text(body.text), {
+        encoding: text(body.encoding) || undefined,
+        eol: text(body.eol) || undefined,
+        mtime: Number.isFinite(body.mtime) ? body.mtime : null,
+        force: body.force === true,
+      });
+      case 'createFile': return actions.createFile(this.allowedDir(body.dir, session), text(body.name));
       case 'renameFolder': return actions.renameFolder(this.allowedDir(body.dir, session), text(body.name));
       case 'setFolderPrivacy': {
         const change = body.change || {};
@@ -332,12 +344,12 @@ class Remote {
     res.end(body);
   }
 
-  async readBody(req) {
+  async readBody(req, limit = BODY_LIMIT) {
     let size = 0;
     const chunks = [];
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > BODY_LIMIT) throw new Error('Too large');
+      if (size > limit) throw new Error('Too large');
       chunks.push(chunk);
     }
     return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
@@ -418,6 +430,10 @@ class Remote {
       // itself never runs as a page here (protocol.js libraryHeaders).
       const headers = ['thumb', 'strip'].includes(parts[0]) ? { 'Cache-Control': 'private, max-age=86400' } : {};
       if (parts[0] === 'media') Object.assign(headers, libraryHeaders(clip));
+      // The Download button: any file, even a text or a video, comes as a file to keep.
+      if (parts[0] === 'media' && url.searchParams.has('download')) {
+        headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(clip.path))}`;
+      }
       return this.send(req, res, await serveFile(file, req.headers.range), headers);
     }
 
@@ -436,8 +452,19 @@ class Remote {
       // A page of another site cannot add this header without the browser asking first, which this
       // server never answers: no other site can make the phone act here.
       if (req.headers['x-shelf'] !== '1') return this.json(res, 403, { error: this.t('main.denied') });
+      // A file sent from the phone: its bytes are the body, the folder and the name are in the address.
+      if (parts[1] === 'upload') {
+        try {
+          const dir = this.allowedDir(url.searchParams.get('dir'), session);
+          const value = await this.actions.receive(req, dir, url.searchParams.get('name'));
+          return this.json(res, 200, { value });
+        } catch (error) {
+          req.resume();
+          return this.json(res, 200, { error: error.message || String(error) });
+        }
+      }
       try {
-        const body = await this.readBody(req);
+        const body = await this.readBody(req, parts[1] === 'saveText' ? TEXT_BODY_LIMIT : BODY_LIMIT);
         const value = await this.act(parts[1], body && typeof body === 'object' ? body : {}, session, device);
         return this.json(res, 200, { value: value === undefined ? null : value });
       } catch (error) {

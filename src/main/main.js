@@ -7,6 +7,7 @@ const { Store } = require('./store');
 const { Library } = require('./library');
 const { Derived, playMode } = require('./derived');
 const { Folders } = require('./folders');
+const { TextFiles } = require('./textFiles');
 const { createHandler } = require('./protocol');
 const { Compressor } = require('./compressor');
 const { killAll } = require('./ffmpeg');
@@ -53,6 +54,7 @@ let derived;
 let organizer;
 let compressor;
 let folders;
+let texts; // The text editor (textFiles.js).
 let welcome;
 let privacy;
 let remote; // Access from a phone (remote.js).
@@ -109,6 +111,8 @@ function state(unlocked = privacy.unlocked) {
   return {
     version: app.getVersion(),
     scanned,
+    // While a scan runs: the folder walked, then the files read out of all those found.
+    scan: library.progress && { ...library.progress },
     // `play` says whether the player reads a video as it is, or needs a copy first (derived.js).
     clips: view.clips.map((clip) => (clip.kind === 'video' && !clip.busy && !clip.broken ? { ...clip, play: playMode(clip) } : clip)),
     folders: settings.data.folders.map((dir) => ({ path: dir, online: fs.existsSync(dir) })),
@@ -338,14 +342,30 @@ function registerIpc() {
     if (problem) throw new Error(problem);
   });
   // Files dropped from the Explorer: copied into `dir` with the details of where they fell.
-  handle('importFiles', (paths, dir, patch) => {
+  const importInto = (paths, dir, patch) => {
     if (!Array.isArray(paths) || !paths.every((file) => typeof file === 'string' && path.isAbsolute(file))) {
       throw new Error(t('import.noMedia'));
     }
     return runJob(({ signal, onProgress }) => importFiles(paths, {
       library, settings, dir: typeof dir === 'string' ? dir : null, patch, signal, onProgress,
     }), t('status.import'));
+  };
+  handle('importFiles', importInto);
+  // The "Envoyer" button of a folder: the same copy, from files chosen in a window of Windows.
+  handle('pickImport', async (dir) => {
+    const result = await dialog.showOpenDialog(win, { title: t('text.sendTitle'), properties: ['openFile', 'multiSelections'] });
+    if (result.canceled || !result.filePaths.length) return null;
+    return importInto(result.filePaths, dir);
   });
+  // The text editor: a file of the library read, written again, or made empty.
+  const shown = (id) => {
+    const clip = library.get(id);
+    if (!privacy.allows(clip, privacy.unlocked)) throw new Error(t('clip.notFound'));
+    return clip;
+  };
+  handle('readText', (id) => texts.read(shown(id)));
+  handle('saveText', (id, text, options) => texts.save(shown(id), text, options || {}));
+  handle('createFile', (dir, name) => texts.create(dir, name));
   handle('copyPath', (id) => clipboard.writeText(library.get(id).path));
   handle('cancelJob', () => job?.abort());
   handle('downloadUpdate', () => updater?.download() || false);
@@ -714,6 +734,7 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
       journal: (from, to) => privacy.moved(from, to) || fs.promises.appendFile(journal,`${new Date().toISOString()}\t${from}\t${to}\n`)
         .catch((error) => console.error('Cannot write the moves log:', error.message)),
     });
+    texts = new TextFiles({ library, folders });
     derived.prune();
     // At most every 5 s: a scan changes the library many times in a row.
     let spaceRead = 0;
@@ -729,6 +750,7 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
       scanned = true;
       publish();
     });
+    library.on('progress', () => publish());
 
     protocol.handle('shelf', createHandler({ library, derived, privacy, music }));
     // A phone does what the window does, through the same functions; remote.js checks what it may.
@@ -748,6 +770,10 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
         trash: trashFiles,
         moveFiles,
         createFolder: (parent, name) => folders.create(parent, name),
+        readText: (id) => texts.read(library.get(id)),
+        saveText: (id, text, options) => texts.save(library.get(id), text, options),
+        createFile: (dir, name) => texts.create(dir, name),
+        receive: (stream, dir, name) => texts.receive(stream, dir, name),
         renameFolder: (dir, name) => folders.rename(dir, name),
         addCategory: (name) => organizer.addCategory(name),
         renameCategory: (from, to) => organizer.renameCategory(from, to),
