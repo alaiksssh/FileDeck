@@ -5,6 +5,7 @@
 // needed. Each page gives it what differs: how to read and save the file (window bridge or HTTP), its
 // dialogs, its icons and its words.
 import { syntaxOf } from './fileTypes.mjs';
+import { markdownToHtml } from './markdown.mjs';
 
 const COLOUR_LIMIT = 300e3; // Characters; past that the text stays plain, colouring it at each key would lag.
 const STYLE = new URL('./textEditor.css', import.meta.url).href;
@@ -13,6 +14,7 @@ const STYLE = new URL('./textEditor.css', import.meta.url).href;
 const SYNTAX_NAMES = {
   json: 'editorText.syntaxJson', yaml: 'editorText.syntaxYaml', ini: 'editorText.syntaxIni', xml: 'editorText.syntaxXml',
   markdown: 'editorText.syntaxMarkdown', log: 'editorText.syntaxLog', code: 'editorText.syntaxCode', plain: 'editorText.syntaxPlain',
+  css: 'editorText.syntaxCss', sql: 'editorText.syntaxSql', shell: 'editorText.syntaxShell', csv: 'editorText.syntaxCsv',
 };
 
 const escape = (text) => text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
@@ -33,10 +35,43 @@ const RULES = {
   markdown: /(?<sec>^#{1,6} .*$)|(?<kw>\*\*[^*]+\*\*|__[^_]+__)|(?<str>`[^`]+`)|(?<attr>\[[^\]]*\]\([^)]*\))|(?<key>^\s*(?:[-*+]|\d+\.) )/g,
   log: /(?<err>\b(?:ERROR|SEVERE|FATAL|FAIL(?:ED|URE)?|Exception)\b.*$)|(?<warn>\b(?:WARN(?:ING)?)\b)|(?<num>\[?\b\d{1,4}[-/:.]\d{1,2}[-/:.]\d{1,4}(?:[ T]\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d+)?)?\]?|\[?\b\d{1,2}:\d{2}:\d{2}\]?)|(?<key>\b(?:INFO|DEBUG|TRACE)\b)|(?<str>"[^"]*")/g,
   code: /(?<com>\/\/.*$|\/\*.*?\*\/|(?:^|\s)#(?![\w-]*[({]).*$|^\s*--.*$|^\s*(?:rem|::)\s.*$)|(?<str>"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)|(?<num>\b\d+(?:\.\d+)?\b)|(?<word>\b[A-Za-z_]\w*\b)/g,
+  // 1.9.0: style sheets, SQL, and the scripts of Windows and Linux.
+  css: /(?<com>\/\*.*?\*\/|^\s*\/\/.*$)|(?<str>"[^"]*"|'[^']*')|(?<sec>@[\w-]+)|(?<key>^\s*[\w-]+(?=\s*:(?!:)[^{]*$))|(?<num>#[0-9a-fA-F]{3,8}\b|-?\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|vmin|vmax|s|ms|deg|fr|ch)?\b)|(?<tag>[.#][A-Za-z_][\w-]*|::?[\w-]+|\$[\w-]+)/g,
+  sql: /(?<com>--.*$|\/\*.*?\*\/|^\s*#.*$)|(?<str>'(?:[^']|'')*'|"[^"]*"|`[^`]*`)|(?<num>\b\d+(?:\.\d+)?\b)|(?<kw>\b(?:select|from|where|insert|into|values|update|set|delete|create|table|view|drop|alter|add|column|index|join|left|right|inner|outer|cross|on|and|or|not|null|is|in|as|order|by|group|having|limit|offset|distinct|primary|key|foreign|references|default|unique|union|all|case|when|then|else|end|begin|commit|rollback|transaction|exists|like|between|asc|desc|if|replace|with|returning|int|integer|bigint|varchar|char|text|date|datetime|timestamp|boolean|bool|real|float|double|decimal|serial|auto_increment|true|false)\b)/gi,
+  shell: /(?<com>^\s*(?:rem\b|::).*$|(?:^|\s)#.*$)|(?<str>"(?:[^"\\`]|[\\`].)*"|'[^']*')|(?<attr>\$\{?[\w:]+\}?|%~?[\w]+%?|![\w]+!)|(?<num>\b\d+\b)|(?<word>\b[A-Za-z_][\w-]*\b)/gi,
 };
+
+// Words of the scripts, compared in small letters: batch files are often written in capitals.
+const SHELL_WORDS = new Set(('if then fi else elif for do done while until case esac function return exit echo set setlocal '
+  + 'endlocal goto call shift in not exist defined errorlevel param foreach switch try catch finally begin process end '
+  + 'export local readonly source alias cd pushd popd start pause').split(' '));
+// The colours of the columns of a table, one after the other.
+const COLUMN_COLOURS = ['key', 'str', 'num', 'bool', 'sec', 'tag'];
+
+/** The HTML of a line of a CSV table: each column its colour, quoted separators kept in their cell. */
+function colourColumns(line) {
+  const separator = line.includes('\t') ? '\t' : (line.split(';').length > line.split(',').length ? ';' : ',');
+  let out = '';
+  let column = 0;
+  let cell = '';
+  let quoted = false;
+  const close = (end) => {
+    out += span(COLUMN_COLOURS[column % COLUMN_COLOURS.length], cell) + (end ? escape(end) : '');
+    cell = '';
+    column += 1;
+  };
+  for (const char of line) {
+    if (char === '"') quoted = !quoted;
+    if (char === separator && !quoted) close(char);
+    else cell += char;
+  }
+  if (cell) close('');
+  return out;
+}
 
 /** The HTML of one line, coloured for `syntax`. */
 export function colourLine(line, syntax) {
+  if (syntax === 'csv') return colourColumns(line);
   const rule = RULES[syntax];
   if (!rule) return escape(line);
   let out = '';
@@ -49,12 +84,72 @@ export function colourLine(line, syntax) {
     }
     const [kind] = Object.entries(match.groups).find(([, value]) => value !== undefined) || [];
     let colour = kind;
-    if (kind === 'word') colour = KEYWORDS.has(match[0]) ? 'kw' : '';
+    if (kind === 'word') colour = (syntax === 'shell' ? SHELL_WORDS.has(match[0].toLowerCase()) : KEYWORDS.has(match[0])) ? 'kw' : '';
     out += escape(line.slice(at, match.index));
     out += colour ? span(colour, match[0]) : escape(match[0]);
     at = match.index + match[0].length;
   }
   return out + escape(line.slice(at));
+}
+
+/** One step of indent in this text: a tab if its lines start with tabs, else its smallest indent of spaces. */
+export function indentUnit(text, syntax = 'plain') {
+  if (/^\t/m.test(text)) return '\t';
+  let smallest = 0;
+  for (const [, spaces] of text.matchAll(/^( +)\S/gm)) {
+    if (spaces.length >= 2 && (!smallest || spaces.length < smallest)) smallest = spaces.length;
+    if (smallest === 2) break;
+  }
+  if (smallest) return ' '.repeat(Math.min(8, smallest));
+  return ['code', 'css', 'sql', 'shell'].includes(syntax) ? '    ' : '  ';
+}
+
+/** The lines of `block` one step less indented. */
+export function outdent(block, unit) {
+  const width = unit === '\t' ? 4 : unit.length;
+  return block.replace(/^(\t| {1,8})/gm, (lead) => (lead === '\t' ? '' : lead.slice(Math.min(lead.length, width))));
+}
+
+/**
+ * What Enter writes after the new line, from the line before the caret: { text } (its indent, one step
+ * more after an opening bracket, the next item of a Markdown list), { clear: true } on an empty list item,
+ * or null to let the browser do it (no indent to keep).
+ */
+export function continuation(before, syntax, unit) {
+  const indent = before.match(/^[ \t]*/)[0];
+  if (syntax === 'markdown') {
+    const item = before.match(/^(\s*)([-*+]|(\d+)([.)]))\s+(\[[ xX]\]\s+)?(.*)$/);
+    if (item) {
+      if (!item[6].trim()) return { clear: true };
+      const bullet = item[3] ? `${Number(item[3]) + 1}${item[4]}` : item[2];
+      return { text: `${item[1]}${bullet} ${item[5] ? '[ ] ' : ''}` };
+    }
+  }
+  const opens = /[{[(]\s*$/.test(before) || (['yaml', 'code'].includes(syntax) && /:\s*$/.test(before) && !/^\s*(?:#|\/\/)/.test(before));
+  if (opens && syntax !== 'plain' && syntax !== 'markdown' && syntax !== 'log') return { text: indent + unit };
+  return indent ? { text: indent } : null;
+}
+
+/** Where `wanted` is in `text`: the starts of each place, up to `limit`. */
+export function findAll(text, wanted, matchCase = false, limit = 10000) {
+  if (!wanted) return [];
+  const haystack = matchCase ? text : text.toLowerCase();
+  const needle = matchCase ? wanted : wanted.toLowerCase();
+  const found = [];
+  for (let at = haystack.indexOf(needle); at >= 0 && found.length < limit; at = haystack.indexOf(needle, at + needle.length)) found.push(at);
+  return found;
+}
+
+/** `text` with every place of `wanted` replaced: { text, count }. */
+export function replaceEvery(text, wanted, replacement, matchCase = false) {
+  const places = findAll(text, wanted, matchCase, Infinity);
+  let out = '';
+  let at = 0;
+  for (const place of places) {
+    out += text.slice(at, place) + replacement;
+    at = place + wanted.length;
+  }
+  return { text: out + text.slice(at), count: places.length };
 }
 
 /** The HTML of a whole text: plain past COLOUR_LIMIT. */
@@ -109,17 +204,42 @@ export async function openTextEditor({ file, io, ask, icon, t, toast, className 
     icon('save'), h('span', {}, t('editorText.save')));
   const findInput = h('input', { class: 'field te-find-input', type: 'search', placeholder: t('editorText.find'), spellcheck: 'false' });
   const findCount = h('span', { class: 'te-find-count' });
-  const findBar = h('div', { class: 'te-find', hidden: true },
-    icon('search'), findInput, findCount,
-    h('button', { type: 'button', class: 'btn ghost icon-only', title: t('editorText.previous'), onClick: () => find(-1) }, icon('caretUp')),
-    h('button', { type: 'button', class: 'btn ghost icon-only', title: t('editorText.next'), onClick: () => find(1) }, icon('caretDown')),
-    h('button', { type: 'button', class: 'btn ghost icon-only', title: t('common.close'), onClick: () => closeFind() }, icon('close')));
-  const body = h('div', { class: 'te-body' }, gutter, h('div', { class: 'te-scroll' }, painted, area));
+  // 1.9.0: the case of letters may count, and what is found may be replaced (Ctrl+H).
+  let matchCase = false;
+  const caseButton = h('button', {
+    type: 'button', class: 'btn ghost icon-only te-case', title: t('editorText.matchCase'), 'aria-pressed': 'false',
+    onClick: () => {
+      matchCase = !matchCase;
+      caseButton.setAttribute('aria-pressed', String(matchCase));
+      caseButton.classList.toggle('active', matchCase);
+      countPlaces();
+    },
+  }, 'Aa');
+  const replaceInput = h('input', { class: 'field te-replace-input', type: 'text', placeholder: t('editorText.replaceWith'), spellcheck: 'false' });
+  const replaceRow = h('div', { class: 'te-replace', hidden: true },
+    icon('replace'), replaceInput,
+    h('button', { type: 'button', class: 'btn ghost te-replace-one', onClick: () => replaceOne() }, t('editorText.replace')),
+    h('button', { type: 'button', class: 'btn ghost te-replace-all', onClick: () => replaceAll() }, t('editorText.replaceAll')));
+  const findBar = h('div', { class: 'te-find-box', hidden: true },
+    h('div', { class: 'te-find' },
+      icon('search'), findInput, findCount, caseButton,
+      h('button', { type: 'button', class: 'btn ghost icon-only', title: t('editorText.previous'), onClick: () => find(-1) }, icon('caretUp')),
+      h('button', { type: 'button', class: 'btn ghost icon-only', title: t('editorText.next'), onClick: () => find(1) }, icon('caretDown')),
+      h('button', { type: 'button', class: 'btn ghost icon-only', title: `${t('editorText.replace')} (Ctrl+H)`, onClick: () => openFind(replaceRow.hidden) }, icon('replace')),
+      h('button', { type: 'button', class: 'btn ghost icon-only', title: t('common.close'), onClick: () => closeFind() }, icon('close'))),
+    replaceRow);
+  // A Markdown file can be read as it will look, beside its text (or instead of it on a phone).
+  const preview = syntax === 'markdown' ? h('div', { class: 'te-preview', hidden: true }) : null;
+  const previewButton = preview && h('button', {
+    type: 'button', class: 'btn ghost icon-only te-preview-button', title: `${t('editorText.preview')} (Ctrl+Shift+V)`, onClick: () => togglePreview(),
+  }, icon('eye'));
+  const body = h('div', { class: 'te-body' }, gutter, h('div', { class: 'te-scroll' }, painted, area), preview);
   const layer = h('div', { class: `te-layer ${className}`, role: 'dialog', 'aria-label': fullName },
     h('header', { class: 'te-head' },
       h('span', { class: 'te-file' }, icon('fileText'),
         h('span', { class: 'te-names' }, h('b', {}, fullName, dot), h('small', { title: file.dir }, file.dir || ''))),
       h('span', { class: 'te-tools' },
+        previewButton,
         h('button', { type: 'button', class: 'btn ghost icon-only', title: `${t('editorText.find')} (Ctrl+F)`, onClick: () => openFind() }, icon('search')),
         onDownload && h('button', { type: 'button', class: 'btn ghost icon-only', title: t('editorText.download'), onClick: onDownload }, icon('download')),
         saveButton,
@@ -138,6 +258,7 @@ export async function openTextEditor({ file, io, ask, icon, t, toast, className 
       gutter.dataset.lines = String(lines);
       gutter.textContent = Array.from({ length: lines }, (_, i) => i + 1).join('\n');
     }
+    if (preview && !preview.hidden) preview.innerHTML = markdownToHtml(area.value);
     const changed = dirty();
     dot.hidden = !changed;
     saveButton.disabled = !changed || saving;
@@ -158,12 +279,42 @@ export async function openTextEditor({ file, io, ask, icon, t, toast, className 
     frame = requestAnimationFrame(paint);
   });
 
-  // Tab indents (with the file's own way: a tab or spaces), instead of leaving the text.
+  // Tab indents (with the file's own way: a tab or spaces), instead of leaving the text; on several lines
+  // it indents them all, and Shift+Tab takes one step back. Enter keeps the indent of the line (one more
+  // after an opening bracket), and in Markdown goes on with the list. execCommand keeps Ctrl+Z working.
   area.addEventListener('keydown', (event) => {
-    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !area.readOnly) {
+    if (area.readOnly || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+    if (event.key === 'Tab') {
       event.preventDefault();
-      const unit = /^\t/m.test(area.value) ? '\t' : '  ';
-      document.execCommand('insertText', false, unit);
+      const unit = indentUnit(area.value, syntax);
+      const { selectionStart: start, selectionEnd: end, value } = area;
+      if (!event.shiftKey && !value.slice(start, end).includes('\n')) {
+        document.execCommand('insertText', false, unit);
+        return;
+      }
+      const from = value.lastIndexOf('\n', start - 1) + 1;
+      // A selection ending at the start of a line leaves that line alone.
+      const to = end > start && value[end - 1] === '\n' ? end - 1 : end;
+      const block = value.slice(from, to);
+      const changedBlock = event.shiftKey ? outdent(block, unit) : block.replace(/^/gm, unit);
+      if (changedBlock === block) return;
+      area.setSelectionRange(from, to);
+      document.execCommand('insertText', false, changedBlock);
+      area.setSelectionRange(from, from + changedBlock.length);
+    } else if (event.key === 'Enter' && !event.shiftKey) {
+      const { selectionStart: start, selectionEnd: end, value } = area;
+      const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+      const before = value.slice(lineStart, start);
+      const next = continuation(before, syntax, indentUnit(value, syntax));
+      if (next === null) return;
+      event.preventDefault();
+      if (next.clear) {
+        // Enter on an empty list item ends the list.
+        area.setSelectionRange(lineStart, end);
+        document.execCommand('delete');
+        return;
+      }
+      document.execCommand('insertText', false, `\n${next.text}`);
     }
   });
 
@@ -206,13 +357,9 @@ export async function openTextEditor({ file, io, ask, icon, t, toast, className 
   }
 
   // The search: Enter goes to the next place, Shift+Enter to the one before.
-  const places = () => {
-    const wanted = findInput.value.toLowerCase();
-    if (!wanted) return [];
-    const text = area.value.toLowerCase();
-    const found = [];
-    for (let at = text.indexOf(wanted); at >= 0 && found.length < 10000; at = text.indexOf(wanted, at + wanted.length)) found.push(at);
-    return found;
+  const places = () => findAll(area.value, findInput.value, matchCase);
+  const countPlaces = () => {
+    findCount.textContent = findInput.value ? t('editorText.found', { count: places().length }) : '';
   };
   function find(step) {
     const found = places();
@@ -231,26 +378,81 @@ export async function openTextEditor({ file, io, ask, icon, t, toast, className 
     area.scrollTop = Math.max(0, line * height - area.clientHeight / 2);
     findInput.focus({ preventScroll: true });
   }
-  function openFind() {
+  function openFind(withReplace = false) {
     findBar.hidden = false;
+    replaceRow.hidden = !withReplace || area.readOnly;
     const chosen = area.value.slice(area.selectionStart, area.selectionEnd);
     if (chosen && !chosen.includes('\n')) findInput.value = chosen;
     findInput.focus();
     findInput.select();
+    countPlaces();
   }
   function closeFind() {
     findBar.hidden = true;
+    replaceRow.hidden = true;
     findCount.textContent = '';
     area.focus();
   }
+  // The place selected is replaced, then the next one is selected.
+  function replaceOne() {
+    const wanted = findInput.value;
+    if (!wanted || area.readOnly) return;
+    const chosen = area.value.slice(area.selectionStart, area.selectionEnd);
+    const same = matchCase ? chosen === wanted : chosen.toLowerCase() === wanted.toLowerCase();
+    if (same) {
+      area.focus({ preventScroll: true });
+      document.execCommand('insertText', false, replaceInput.value);
+      paint();
+    }
+    find(1);
+    replaceInput.focus({ preventScroll: true });
+  }
+  function replaceAll() {
+    const wanted = findInput.value;
+    if (!wanted || area.readOnly) return;
+    const found = findAll(area.value, wanted, matchCase, Infinity);
+    if (!found.length) {
+      findCount.textContent = t('editorText.found', { count: 0 });
+      return;
+    }
+    // One step from the first place to the end of the last: Ctrl+Z gives it back at once. Only that span
+    // is written, as Chromium's redo of a whole text replaced loses its first line.
+    const from = found[0];
+    const to = found.at(-1) + wanted.length;
+    const { text, count } = replaceEvery(area.value.slice(from, to), wanted, replaceInput.value, matchCase);
+    const top = area.scrollTop;
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(from, to);
+    document.execCommand('insertText', false, text);
+    area.setSelectionRange(from, from);
+    area.scrollTop = top;
+    paint();
+    toast(t('editorText.replaced', { count }));
+    countPlaces();
+  }
+  function togglePreview(show = preview.hidden) {
+    preview.hidden = !show;
+    layer.classList.toggle('previewing', show);
+    previewButton.classList.toggle('active', show);
+    paint();
+  }
+  // Clicks on links of the preview go nowhere: they only show their address.
+  preview?.addEventListener('click', (event) => {
+    if (event.target.closest('a')) event.preventDefault();
+  });
   findInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       event.preventDefault();
       find(event.shiftKey ? -1 : 1);
     }
   });
-  findInput.addEventListener('input', () => {
-    findCount.textContent = findInput.value ? t('editorText.found', { count: places().length }) : '';
+  findInput.addEventListener('input', countPlaces);
+  replaceInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (event.ctrlKey || event.metaKey) replaceAll();
+      else replaceOne();
+    }
   });
 
   // Caught before the page's own keys, wherever the focus is.
@@ -262,6 +464,14 @@ export async function openTextEditor({ file, io, ask, icon, t, toast, className 
       event.preventDefault();
       event.stopPropagation();
       save();
+    } else if (ctrl && event.key.toLowerCase() === 'h') {
+      event.preventDefault();
+      event.stopPropagation();
+      openFind(true);
+    } else if (ctrl && event.shiftKey && event.key.toLowerCase() === 'v' && preview) {
+      event.preventDefault();
+      event.stopPropagation();
+      togglePreview();
     } else if (ctrl && event.key.toLowerCase() === 'f') {
       event.preventDefault();
       event.stopPropagation();

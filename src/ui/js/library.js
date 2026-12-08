@@ -13,18 +13,22 @@ import { t, language } from './i18n.js';
 import { shuffled } from '/shared/playback.mjs';
 import { Preview } from './preview.js';
 import { listHead, listRow, folderRow, infoPanel, thumbSrc, viewable, usable, kindIcon, kindName } from './clipViews.js';
-import { editable as textual } from '/shared/fileTypes.mjs';
+import { editable as textual, officeKind } from '/shared/fileTypes.mjs';
 import { openPalette } from './palette.js';
 import { lockFiles, setFolder, unlock, lockAgain } from './privacy.js';
 
 /** A video the editor can open: whole, read, and not being written. */
 const editable = (clip) => clip.kind === 'video' && !clip.busy && !clip.broken && Boolean(clip.key);
+// Pictures open in the picture editor (1.9.0), with the same key as the video editor.
+const retouchable = (clip) => clip.kind === 'image' && !clip.busy && Boolean(clip.key);
 
 /** What a dragged file can be dropped on. */
 const CLIP_TARGETS = '.rail .folder-node, .subfolders .subfolder, .dir-row, .rail .game.category, .rail .tags .tag, .rail .game.favorites';
 // Files drawn at once; more come as the page is scrolled down. A whole disk holds tens of thousands.
 const PAGE = 300;
 /** Whether a text editor file is one: a document of the editor, not a video. */
+const isOffice = (clip) => clip.kind === 'file' && Boolean(officeKind(clip.ext)) && !clip.busy && Boolean(clip.key);
+const isPdf = (clip) => clip.kind === 'file' && /^pdf$/i.test(clip.ext || '') && !clip.busy && Boolean(clip.key);
 const isText = (clip) => clip.kind === 'file' && textual(clip.ext) && !clip.busy && Boolean(clip.key);
 /** The same folder, written with or without a closing backslash. */
 const sameDir = (a, b) => lower(a).replace(/\\+$/, '') === lower(b).replace(/\\+$/, '');
@@ -1565,13 +1569,18 @@ export class Library {
       title: one ? format.title(clip) : t('lib.fileCount', { count: clips.length }),
       items: [
         one && isText(clip) && { icon: 'fileText', label: t('files.editText'), hint: t('key.enter'), run: () => this.app.editText(clip) },
+        one && isOffice(clip) && { icon: 'eye', label: t('office.show'), hint: t('key.enter'), run: () => this.app.viewOffice(clip) },
+        one && isPdf(clip) && this.app.state.pageForge && {
+          icon: 'filePdf', label: t('docs.openInPageForge'), hint: t('key.enter'), run: () => this.app.actions.openInPageForge(clip),
+        },
         one && usable(clip) && {
           icon: openIcon(clip),
           label: clip.kind === 'file' ? t('lib.openWith') : t('lib.open'),
-          hint: isText(clip) ? undefined : t('key.enter'),
+          hint: isText(clip) || isOffice(clip) || (isPdf(clip) && this.app.state.pageForge) ? undefined : t('key.enter'),
           run: () => (clip.kind === 'file' ? this.app.actions.openOutside(clip) : this.open(clip.id)),
         },
         one && editable(clip) && { icon: 'scissors', label: t('lib.edit'), hint: hintOf('edit'), run: () => this.edit(clip.id) },
+        one && retouchable(clip) && { icon: 'magicWand', label: t('picture.edit'), hint: hintOf('edit'), run: () => this.app.editPicture(clip) },
         {
           icon: 'heart',
           tint: 'liked',
@@ -1682,6 +1691,9 @@ export class Library {
     } else if (action === 'edit' && clips.length === 1 && editable(clips[0])) {
       event.preventDefault();
       this.edit(clips[0].id);
+    } else if (action === 'edit' && clips.length === 1 && retouchable(clips[0])) {
+      event.preventDefault();
+      this.app.editPicture(clips[0]);
     } else if (action === 'favorite' && clips.length) this.app.actions.favorite(clips);
     else if (key === 'escape') this.select([]);
     else if (key === 'enter' && event.target.matches('.card, .list-row')) this.open(this.focused);

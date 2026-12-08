@@ -14,6 +14,8 @@ const { Compressor } = require('./compressor');
 const { killAll } = require('./ffmpeg');
 const { Organizer, editMoments } = require('./organizer');
 const { Versions } = require('./versions');
+const { Pictures } = require('./pictures');
+const { Office } = require('./office');
 const { MusicFiles } = require('./musicFiles');
 const { setMusicDir } = require('./exporter');
 const { importFiles, mainRoot } = require('./importer');
@@ -61,6 +63,8 @@ let organizer;
 let compressor;
 let folders;
 let texts; // The text editor (textFiles.js).
+let pictures; // The picture editor's saves (pictures.js).
+let office; // Word and Excel files shown and exported (office.js).
 let welcome;
 let privacy;
 let remote; // Access from a phone (remote.js).
@@ -137,6 +141,7 @@ function state(unlocked = privacy.unlocked) {
     welcome: welcome.needed,
     disks: freeDisks,
     remote: remote?.view() ?? null,
+    pageForge: Boolean(pageForgeExe()),
     update: updater?.status() || null, // A newer version, being downloaded or waiting to be installed.
     updateNotes: updater?.status() ? updater.notes : null,
   };
@@ -336,6 +341,49 @@ async function openOutside(id, unlocked = privacy.unlocked) {
   if (error) throw new Error(t('files.cannotOpen', { error }));
 }
 
+/**
+ * PageForge, the PDF editor of the series, when it is installed (its one-click installer puts it in
+ * %LOCALAPPDATA%\Programs\pageforge). `FILEDECK_PAGEFORGE` points checks to a program of their own.
+ */
+function pageForgeExe() {
+  const exe = process.env.FILEDECK_PAGEFORGE
+    || path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'pageforge', 'PageForge.exe');
+  return fs.existsSync(exe) ? exe : null;
+}
+
+/** A PDF of the library opened in PageForge; a second start of PageForge hands it to the one running. */
+async function openInPageForge(id, unlocked = privacy.unlocked) {
+  const clip = library.get(id);
+  if (!privacy.allows(clip, unlocked)) throw new Error(t('clip.notFound'));
+  if (!/^pdf$/i.test(clip.ext || '')) throw new Error(t('docs.notPdf'));
+  const exe = pageForgeExe();
+  if (!exe) throw new Error(t('docs.noPageForge'));
+  // Checks write the start they would make instead of making it.
+  if (process.env.FILEDECK_LAUNCH_LOG) {
+    fs.appendFileSync(process.env.FILEDECK_LAUNCH_LOG, `${JSON.stringify({ exe, args: [clip.path] })}\n`);
+    return;
+  }
+  const { spawn } = require('node:child_process');
+  await new Promise((resolve, reject) => {
+    // PageForge is an Electron app too: a variable meant for this run would start it as Node.
+    const env = { ...process.env };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const child = spawn(exe, [clip.path], { detached: true, stdio: 'ignore', env });
+    child.once('error', (error) => reject(new Error(t('files.cannotOpen', { error: error.code || error.message }))));
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+/** What a double-click does to a file on this PC: a PDF goes to PageForge when it is installed. */
+function openOnPc(id, unlocked = privacy.unlocked) {
+  const clip = library.get(id);
+  if (/^pdf$/i.test(clip.ext || '') && pageForgeExe()) return openInPageForge(id, unlocked);
+  return openOutside(id, unlocked);
+}
+
 async function moveFiles(ids, dir) {
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) throw new Error(t('clip.notFound'));
   return folders.moveFiles(ids, dir);
@@ -370,6 +418,7 @@ function registerIpc() {
   handle('rename', (id, name) => library.rename(id, name));
   handle('reveal', (id) => shell.showItemInFolder(library.get(id).path));
   handle('openFile', (id) => openOutside(id));
+  handle('openInPageForge', (id) => openInPageForge(id));
   // A folder of the library, or the main one when `dir` is null.
   handle('revealFolder', async (dir = null) => {
     const target = dir === null ? mainRoot(library.list(), settings.data) : dir;
@@ -401,6 +450,9 @@ function registerIpc() {
   };
   handle('readText', (id) => texts.read(shown(id)));
   handle('saveText', (id, text, options) => texts.save(shown(id), text, options || {}));
+  handle('savePicture', (id, bytes, options) => pictures.save(shown(id), bytes, options || {}));
+  handle('readOffice', (id) => office.read(shown(id)));
+  handle('exportOffice', (id, options) => office.export(shown(id), options || {}));
   handle('createFile', (dir, name) => texts.create(dir, name));
   handle('copyPath', (id) => clipboard.writeText(library.get(id).path));
   handle('cancelJob', () => job?.abort());
@@ -818,6 +870,8 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
     const migrated = privacy.migrate();
     if (migrated) log.write('INFO', `${migrated} hidden files and folders are now locked`);
     versions = new Versions({ library, trashItem: trashWhenFree });
+    pictures = new Pictures({ library, trashItem: trashWhenFree });
+    office = new Office({ library, language: () => i18n.language() });
     music = new MusicFiles(path.join(data, 'music'));
     setMusicDir(music.dir);
     // Music no montage uses any more goes after a day.
@@ -884,7 +938,7 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
         changed: publish,
         playable,
         cancelPlayable: (id) => converting.get(id)?.abort(),
-        openOutside,
+        openOutside: openOnPc,
       },
     });
     registerIpc();

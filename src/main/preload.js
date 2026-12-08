@@ -1,8 +1,8 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const methods = [
-  'state', 'rescan', 'update', 'rename', 'reveal', 'openFile', 'revealFolder', 'importFiles', 'copyPath', 'trash', 'cancelJob',
-  'moveFiles', 'createFolder', 'renameFolder', 'moveFolder', 'trashFolder', 'pickImport', 'readText', 'saveText', 'createFile',
+  'state', 'rescan', 'update', 'rename', 'reveal', 'openFile', 'openInPageForge', 'revealFolder', 'importFiles', 'copyPath', 'trash', 'cancelJob',
+  'moveFiles', 'createFolder', 'renameFolder', 'moveFolder', 'trashFolder', 'pickImport', 'readText', 'saveText', 'savePicture', 'readOffice', 'exportOffice', 'createFile',
   'addCategory', 'renameCategory', 'removeCategory', 'setCategoryLook', 'orderCategories', 'setTagColor', 'addTag', 'renameTag', 'removeTag',
   'playable', 'cancelPlayable', 'setTheme', 'setAccent', 'setLanguage', 'showShortcuts', 'fullScreen',
   'storage', 'compress', 'addFolder', 'removeFolder', 'orderFolders', 'orderFiles', 'lockFolderOrder', 'welcomeDone', 'openPip', 'pipBack', 'pipClose',

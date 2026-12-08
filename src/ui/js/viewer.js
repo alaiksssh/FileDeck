@@ -350,7 +350,10 @@ export class Viewer {
     this.next.hidden = at < 0 || at >= this.order.length - 1;
     this.heart.replaceChildren(icon(clip.favorite ? 'heartOn' : 'heart'));
     this.heart.classList.toggle('loved', clip.favorite);
-    this.editButton.hidden = clip.kind !== 'video' || clip.busy || clip.broken;
+    this.editButton.hidden = clip.busy || (clip.kind === 'video' ? clip.broken : clip.kind !== 'image' || !clip.key);
+    const picture = clip.kind === 'image';
+    this.editButton.replaceChildren(icon(picture ? 'magicWand' : 'scissors'), picture ? t('picture.editLabel') : t('viewer.editLabel'));
+    this.editButton.dataset.tip = picture ? t('picture.edit') : t('viewer.edit');
     this.paintMarks();
     this.stage.classList.toggle('details-open', this.detailsOpen);
     if (this.detailsOpen) {
@@ -376,6 +379,13 @@ export class Viewer {
 
   /** The video goes into the editor, which takes the place of the library; the viewer closes. */
   edit() {
+    // A picture opens in the picture editor, over the library, once the viewer is closed.
+    if (this.clip?.kind === 'image' && this.clip.key) {
+      const clip = this.clip;
+      this.close();
+      this.app.editPicture(clip);
+      return;
+    }
     if (this.clip?.kind !== 'video') return;
     this.app.editClip(this.clip.id, this.order);
   }

@@ -11,9 +11,13 @@ import { openPalette } from './palette.js';
 import { announceUpdate } from './update.js';
 import { askOrphans } from './privacy.js';
 import { openTextEditor } from '/shared/textEditor.mjs';
-import { editable } from '/shared/fileTypes.mjs';
+import { editPicture } from './pictureEditor.js';
+import { editable, officeKind } from '/shared/fileTypes.mjs';
+import { viewOffice } from './officeViewer.js';
 import { confirmAction } from './dialogs.js';
 import { t } from './i18n.js';
+
+const isPdf = (clip) => clip.kind === 'file' && /^pdf$/i.test(clip.ext || '') && Boolean(clip.key);
 
 const listeners = new Set();
 
@@ -42,11 +46,14 @@ const app = {
   /** A double-click shows the file alone; a video starts playing at once, from `start` if given. */
   openClip(id, order, start = 0, options = {}) {
     const clip = this.clip(id);
-    // A text or code file opens in the editor of FileDeck; any other file in its own Windows program,
+    // A text or code file opens in the editor of FileDeck, a PDF in PageForge when it is installed, a Word
+    // or Excel file in FileDeck's viewer; any other file in its own Windows program,
     // as a double-click in the Explorer.
     if (clip?.kind === 'file') {
       if (clip.busy) return;
       if (editable(clip.ext) && clip.key) this.editText(clip);
+      else if (isPdf(clip) && this.state.pageForge) this.actions.openInPageForge(clip);
+      else if (officeKind(clip.ext) && clip.key) this.viewOffice(clip);
       else this.actions.openOutside(clip);
       return;
     }
@@ -86,6 +93,21 @@ const app = {
       this.editingText = null;
       library.focusCard(clip.id);
     }
+  },
+
+  /** A Word or Excel file shown over the library (1.9.0). */
+  async viewOffice(clip) {
+    library.stopPreview();
+    await viewOffice(clip, this);
+    library.focusCard(clip.id);
+  },
+
+  /** The picture editor over the library (1.9.0). */
+  async editPicture(clip) {
+    if (!clip || clip.kind !== 'image' || clip.busy || !clip.key) return;
+    library.stopPreview();
+    await editPicture(clip);
+    library.focusCard(clip.id);
   },
 
   closeViewer() {

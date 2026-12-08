@@ -5,12 +5,13 @@ const TYPES = [
   ['doc', 'fileDoc', ['doc', 'docx', 'odt', 'rtf', 'pages']],
   ['sheet', 'fileXls', ['xls', 'xlsx', 'xlsm', 'ods', 'csv', 'numbers']],
   ['slides', 'filePpt', ['ppt', 'pptx', 'odp', 'key']],
-  ['text', 'fileText', ['txt', 'md', 'log', 'nfo', 'srt', 'ass', 'vtt', 'sub']],
+  ['text', 'fileText', ['txt', 'md', 'markdown', 'log', 'nfo', 'srt', 'ass', 'vtt', 'sub']],
   ['archive', 'fileZip', ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', 'iso', 'img', 'cab']],
   ['audio', 'fileAudio', ['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff', 'mid', 'midi']],
   ['code', 'fileCode', ['js', 'mjs', 'cjs', 'ts', 'py', 'c', 'h', 'cpp', 'cs', 'java', 'go', 'rs', 'php', 'rb', 'lua',
     'html', 'htm', 'css', 'json', 'xml', 'yml', 'yaml', 'toml', 'ini', 'cfg', 'sh', 'ps1', 'bat', 'cmd', 'sql',
-    'properties', 'conf', 'mcmeta', 'jsonc', 'json5', 'env', 'reg', 'jsx', 'tsx', 'kt', 'gradle', 'vue', 'svelte']],
+    'properties', 'conf', 'mcmeta', 'jsonc', 'json5', 'env', 'reg', 'jsx', 'tsx', 'kt', 'gradle', 'vue', 'svelte',
+    'scss', 'less', 'bash', 'psm1', 'swift', 'dart', 'r', 'pl']],
   ['program', 'fileExe', ['exe', 'msi', 'msix', 'appx', 'apk', 'jar', 'lnk', 'url']],
   ['font', 'fileFont', ['ttf', 'otf', 'woff', 'woff2']],
   ['picture', 'image', ['heic', 'heif', 'tif', 'tiff', 'psd', 'svg', 'ico', 'raw', 'cr2', 'nef', 'arw', 'dng']],
@@ -31,17 +32,32 @@ export function editable(ext) {
   return EDITABLE.has(String(ext || '').toLowerCase());
 }
 
-/** The language the editor colours a file in: json, yaml, ini (properties, cfg, toml), xml, markdown, code, log or plain. */
+/**
+ * The language the editor colours a file in: json, yaml, ini (properties, cfg, toml), xml, markdown,
+ * css, sql, shell (sh, bat, cmd, ps1), csv, code, log or plain.
+ */
 export function syntaxOf(ext) {
   const name = String(ext || '').toLowerCase();
   if (['json', 'jsonc', 'json5', 'mcmeta'].includes(name)) return 'json';
   if (['yml', 'yaml'].includes(name)) return 'yaml';
   if (['ini', 'cfg', 'conf', 'properties', 'toml', 'env', 'reg'].includes(name)) return 'ini';
   if (['xml', 'html', 'htm', 'svg', 'vue', 'svelte'].includes(name)) return 'xml';
-  if (name === 'md') return 'markdown';
+  if (['md', 'markdown'].includes(name)) return 'markdown';
+  if (['css', 'scss', 'less'].includes(name)) return 'css';
+  if (name === 'sql') return 'sql';
+  if (['sh', 'bash', 'bat', 'cmd', 'ps1', 'psm1'].includes(name)) return 'shell';
+  if (['csv', 'tsv'].includes(name)) return 'csv';
   if (name === 'log') return 'log';
   if (fileType(name).type === 'code') return 'code';
   return 'plain';
+}
+
+/** 'doc' for a Word file, 'sheet' for an Excel file that FileDeck shows itself (1.9.0), else null. */
+export function officeKind(ext) {
+  const name = String(ext || '').toLowerCase();
+  if (name === 'docx') return 'doc';
+  if (name === 'xlsx' || name === 'xlsm') return 'sheet';
+  return null;
 }
 
 /** Every type, for the tests: each has its key and its icon. */

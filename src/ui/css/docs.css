@@ -1,0 +1,181 @@
+/* The picture editor and the viewer of Office documents (1.9.0). They take the head and foot of the
+   text editor (textEditor.css) and start under the bar of the window, as it does. */
+.pe-layer, .od-layer {
+  position: fixed;
+  inset: 51px 0 0 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.pe-layer .te-tools .btn, .od-layer .te-tools .btn { height: 34px; }
+
+/* Picture editor */
+.pe-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 48px;
+  padding: 6px 14px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.pe-bar .btn { flex: none; height: 34px; }
+.pe-bar .btn.active { background: var(--hover); color: var(--accent); }
+.tool-line { flex: none; width: 1px; height: 22px; margin: 0 6px; background: var(--border); }
+.pe-options { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pe-options:empty { display: none; }
+
+.pe-stage {
+  position: relative;
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  place-items: center;
+  overflow: hidden;
+  background: repeating-conic-gradient(color-mix(in srgb, var(--surface) 80%, transparent) 0 25%, transparent 0 50%) 0 0 / 24px 24px;
+}
+
+.pe-frame { position: relative; box-shadow: 0 4px 24px #00000080; }
+.pe-canvas { display: block; }
+.pe-layer[data-mode="draw"] .pe-canvas { cursor: crosshair; touch-action: none; }
+.pe-layer[data-mode="crop"] .pe-frame { cursor: crosshair; touch-action: none; }
+
+.pe-crop {
+  position: absolute;
+  box-shadow: 0 0 0 9999px #000000a0;
+  outline: 1px solid #ffffff;
+  cursor: move;
+  /* Thirds, to place what matters. */
+  background:
+    linear-gradient(#ffffff55, #ffffff55) 33.33% 0 / 1px 100% no-repeat,
+    linear-gradient(#ffffff55, #ffffff55) 66.66% 0 / 1px 100% no-repeat,
+    linear-gradient(#ffffff55, #ffffff55) 0 33.33% / 100% 1px no-repeat,
+    linear-gradient(#ffffff55, #ffffff55) 0 66.66% / 100% 1px no-repeat;
+}
+
+.pe-crop[hidden] { display: none; }
+.pe-stage:has(.pe-crop:not([hidden])) { overflow: hidden; }
+.pe-frame:has(.pe-crop:not([hidden])) { overflow: hidden; }
+
+.pe-crop::after {
+  content: attr(data-size);
+  position: absolute;
+  left: 50%;
+  bottom: -30px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #000000c0;
+  color: #ffffff;
+  font-size: 12px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.pe-handle { position: absolute; width: 14px; height: 14px; border: 2px solid var(--accent); border-radius: 3px; background: #ffffff; }
+.pe-handle.nw { left: -7px; top: -7px; cursor: nwse-resize; }
+.pe-handle.n { left: calc(50% - 7px); top: -7px; cursor: ns-resize; }
+.pe-handle.ne { right: -7px; top: -7px; cursor: nesw-resize; }
+.pe-handle.e { right: -7px; top: calc(50% - 7px); cursor: ew-resize; }
+.pe-handle.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+.pe-handle.s { left: calc(50% - 7px); bottom: -7px; cursor: ns-resize; }
+.pe-handle.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+.pe-handle.w { left: -7px; top: calc(50% - 7px); cursor: ew-resize; }
+
+.pe-ratio { min-width: 0; padding: 0 10px; }
+.pe-light { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+.pe-light .icon { width: 18px; height: 18px; }
+.pe-slider { width: 110px; }
+.pe-value { min-width: 30px; color: var(--text); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+
+.swatches { display: flex; gap: 5px; }
+
+.swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--swatch) content-box;
+  box-shadow: inset 0 0 0 2px var(--surface-alt), 0 0 0 1px var(--border);
+  cursor: pointer;
+}
+
+.swatch.active { border-color: var(--accent); }
+.pe-width { width: 34px; }
+.pe-dot { width: var(--size); height: var(--size); border-radius: 50%; background: currentColor; }
+
+.pe-size-row { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.pe-size-row .field.small { width: 96px; }
+.pe-unit { color: var(--dim); }
+.pe-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.pe-presets .btn { height: 30px; }
+
+/* Office documents */
+.od-body { flex: 1; min-height: 0; overflow: auto; background: var(--surface-alt); }
+.od-error { display: grid; place-items: center; height: 100%; padding: 30px; color: var(--dim); text-align: center; }
+
+.od-page {
+  width: min(816px, calc(100% - 40px));
+  margin: 24px auto 40px;
+  padding: 64px 72px;
+  border-radius: 4px;
+  background: #ffffff;
+  box-shadow: 0 2px 16px #00000066;
+  color: #1a1a1a;
+  font: 15px/1.55 Calibri, "Segoe UI", Arial, sans-serif;
+  color-scheme: light;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.od-page h1, .od-page h2, .od-page h3, .od-page h4 { margin: 1.1em 0 .45em; line-height: 1.25; color: #1f3864; }
+.od-page h1 { font-size: 26px; }
+.od-page h2 { font-size: 21px; }
+.od-page h3 { font-size: 17px; }
+.od-page p { margin: 0 0 .7em; }
+.od-page img { max-width: 100%; height: auto; }
+.od-page table { margin: .6em 0 1em; border-collapse: collapse; }
+.od-page td, .od-page th { padding: 4px 8px; border: 1px solid #b7b7b7; vertical-align: top; }
+.od-page a { color: #1d4ed8; }
+.od-page ul, .od-page ol { margin: 0 0 .7em; padding-left: 1.6em; }
+
+.od-tabs { display: flex; gap: 2px; padding: 6px 14px 0; overflow-x: auto; border-bottom: 1px solid var(--border); background: var(--surface); }
+
+.od-tab {
+  flex: none;
+  padding: 7px 14px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: none;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.od-tab.active { border-color: var(--border); background: var(--surface-alt); color: var(--text); font-weight: 600; }
+
+.od-sheet { border-collapse: separate; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; user-select: text; }
+
+.od-sheet th, .od-sheet td {
+  max-width: 360px;
+  height: 24px;
+  padding: 2px 8px;
+  overflow: hidden;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.od-sheet th { position: sticky; top: 0; z-index: 1; background: var(--surface); color: var(--dim); font-weight: 600; text-align: center; }
+.od-sheet td.number { text-align: right; }
+.od-sheet td.row-head { position: sticky; left: 0; background: var(--surface); color: var(--dim); text-align: right; }
+.od-sheet th.row-head { left: 0; z-index: 2; }
+.od-note { padding: 10px 14px; color: var(--dim); font-size: 12px; }

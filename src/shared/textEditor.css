@@ -41,7 +41,25 @@
   border-bottom: 1px solid var(--border, #ffffff14);
   color: var(--dim, #9a9aa3);
 }
-.te-find[hidden] { display: none; }
+.te-find[hidden], .te-find-box[hidden], .te-replace[hidden] { display: none; }
+.te-find-box { display: flex; flex-direction: column; }
+/* 1.9.0: replace, under the search. */
+.te-replace {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 6px;
+  background: var(--surface-alt, #28282c);
+  border-bottom: 1px solid var(--border, #ffffff14);
+  color: var(--dim, #9a9aa3);
+}
+.te-find-box .te-find { border-bottom: 0; }
+.te-find-box:has(.te-replace[hidden]) .te-find { border-bottom: 1px solid var(--border, #ffffff14); }
+.te-replace-input { flex: 0 1 320px; min-width: 0; height: 32px; }
+.te-replace svg { width: 18px; height: 18px; }
+.te-replace .btn { height: 32px; padding: 0 10px; }
+.te-case { width: 34px; font-weight: 700; font-size: 12.5px; }
+.te-case.active, .te-preview-button.active { color: var(--accent, #22d3ee); background: var(--hover, #ffffff14); }
 .te-find-input { flex: 0 1 320px; min-width: 0; height: 32px; }
 .te-find-count { min-width: 64px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 
@@ -114,10 +132,51 @@
 .tk-err { color: light-dark(#dc2626, #f87171); }
 .tk-warn { color: light-dark(#b45309, #fbbf24); font-weight: 600; }
 
+/* The preview of a Markdown file, beside its text. Everything in it was escaped (markdown.mjs). */
+.te-preview {
+  flex: 1;
+  min-width: 0;
+  padding: 18px 26px 40px;
+  overflow: auto;
+  border-left: 1px solid var(--border, #ffffff14);
+  background: var(--surface, #1e1e21);
+  font: 14.5px/1.6 var(--font, "Segoe UI", system-ui, sans-serif);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.te-preview[hidden] { display: none; }
+.te-preview > :first-child { margin-top: 0; }
+.te-preview h1, .te-preview h2 { padding-bottom: 6px; border-bottom: 1px solid var(--border, #ffffff14); }
+.te-preview h1 { font-size: 1.7em; }
+.te-preview h2 { font-size: 1.35em; }
+.te-preview code { padding: 1px 5px; border-radius: 5px; background: var(--surface-alt, #28282c); font: .92em ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.te-preview pre { padding: 12px 14px; overflow-x: auto; border-radius: 8px; background: var(--bg, #161618); }
+.te-preview pre code { padding: 0; background: none; }
+.te-preview blockquote { margin: 0 0 1em; padding: 2px 14px; border-left: 3px solid var(--accent, #22d3ee); color: var(--dim, #9a9aa3); }
+.te-preview table { border-collapse: collapse; margin: 0 0 1em; }
+.te-preview th, .te-preview td { padding: 5px 10px; border: 1px solid var(--border, #ffffff14); }
+.te-preview th { background: var(--surface-alt, #28282c); }
+.te-preview .md-right { text-align: right; }
+.te-preview .md-center { text-align: center; }
+.te-preview a { color: var(--accent, #22d3ee); cursor: help; }
+.te-preview hr { border: 0; border-top: 1px solid var(--border, #ffffff14); }
+.te-preview li { margin: 2px 0; }
+.te-preview .md-depth-1 { margin-left: 1.4em; }
+.te-preview .md-depth-2 { margin-left: 2.8em; }
+.te-preview .md-depth-3, .te-preview .md-depth-4 { margin-left: 4.2em; }
+.te-preview .md-task { display: inline-block; width: 13px; height: 13px; margin-right: 7px; vertical-align: -1px; border: 1.5px solid var(--dim, #9a9aa3); border-radius: 3px; }
+.te-preview .md-task.done { border-color: var(--accent, #22d3ee); background: var(--accent, #22d3ee); }
+.te-preview li:has(.md-task) { list-style: none; margin-left: -1.2em; }
+.te-preview .md-picture { padding: 1px 6px; border: 1px dashed var(--dim, #9a9aa3); border-radius: 4px; color: var(--dim, #9a9aa3); font-size: .9em; }
+
 /* A phone: the text large enough that Safari does not zoom in when it is touched. */
 @media (pointer: coarse) {
   .te-layer { --te-font: 16px/1.5 ui-monospace, Menlo, monospace; }
   .te-head { gap: 8px; padding-left: 10px; padding-right: 8px; }
   .te-save span { display: none; }
   .te-names small { display: none; }
+  /* On a phone the preview takes the place of the text. */
+  .te-layer.previewing .te-gutter, .te-layer.previewing .te-scroll { display: none; }
+  .te-preview { border-left: 0; padding: 14px 16px 40px; }
+  .te-replace .btn { padding: 0 8px; }
 }

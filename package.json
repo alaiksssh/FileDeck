@@ -1,7 +1,7 @@
 {
   "name": "filedeck",
   "productName": "FileDeck",
-  "version": "1.8.0",
+  "version": "1.9.1",
   "private": true,
   "description": "Explorer of your own folders: every file, videos and pictures with a preview, sorted by folders, categories and tags",
   "author": "FileDeck",
@@ -66,6 +66,9 @@
     }
   },
   "dependencies": {
-    "electron-updater": "^6.8.11"
+    "@xmldom/xmldom": "^0.8.15",
+    "electron-updater": "^6.8.11",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.1"
   }
 }

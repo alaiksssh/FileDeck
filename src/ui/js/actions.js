@@ -23,6 +23,12 @@ export function createActions(app) {
       if (ok && clip.isNew) call('update', [clip.id], { seen: true });
     },
 
+    /** A PDF in PageForge, the PDF editor of the series. */
+    async openInPageForge(clip) {
+      const { ok } = await call('openInPageForge', clip.id);
+      if (ok && clip.isNew) call('update', [clip.id], { seen: true });
+    },
+
     async name(clip) {
       const shown = title(clip);
       const value = await askText({
