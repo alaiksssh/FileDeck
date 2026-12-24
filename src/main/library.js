@@ -21,6 +21,12 @@ const EXTENSIONS = new Set([...VIDEOS, ...IMAGES]);
 // Files Windows and Office write for themselves next to the user's: never shown.
 const SYSTEM_FILES = new Set(['desktop.ini', 'thumbs.db', 'ehthumbs.db', '.ds_store']);
 const systemFile = (name) => SYSTEM_FILES.has(name.toLowerCase()) || name.startsWith('~$');
+// The library as the last scan left it is kept up to this many files (Library.remember).
+const REMEMBERED = 20000;
+// Entries of the index that belong to no file any more go to the archive past this many.
+const STALE_ENTRIES = 5000;
+// Files missing from the index in one scan before the archive is read: a disk added back, not a new file.
+const WORTH_ARCHIVE = 500;
 const SETTLE_MS = 4000;
 const SAMPLE_BYTES = 65536;
 // How often a long scan shows what it has read (showSoFar), in ms.
@@ -116,9 +122,9 @@ function freeName(dir, name, extension) {
 
 class Library extends EventEmitter {
   /** `trashItem` sends a file to the Recycle Bin: the original of a move to another disk. */
-  constructor({ settings, meta, index, trashItem = null }) {
+  constructor({ settings, meta, index, trashItem = null, last = null }) {
     super();
-    Object.assign(this, { settings, meta, index, trashItem });
+    Object.assign(this, { settings, meta, index, trashItem, last });
     this.clips = new Map();
     this.dirs = new Map(); // Root -> the folders under it.
     // Old id -> new id. What the page asked for just before a move, such as a thumbnail, still
@@ -130,6 +136,28 @@ class Library extends EventEmitter {
     this.timer = null;
     this.progress = null; // { root, done, total } while a scan runs: the status bar shows it.
     this.shownAt = 0;
+  }
+
+  /**
+   * Shows the library of the last scan while the first one of this run goes: a disk asleep takes several
+   * seconds to answer, and the page (a phone's above all) stayed empty meanwhile. The scan corrects it.
+   */
+  recall() {
+    const kept = this.last?.data;
+    if (this.clips.size || !Array.isArray(kept?.clips)) return;
+    const roots = new Set(this.settings.data.folders);
+    this.clips = new Map(kept.clips.filter((clip) => roots.has(clip.root)).map((clip) => [clip.id, clip]));
+    this.dirs = new Map(Object.entries(kept.dirs || {}).filter(([root]) => roots.has(root)));
+  }
+
+  /** Keeps what a scan found for the next start; written only when it changed. */
+  remember() {
+    if (!this.last) return;
+    const clips = [...this.clips.values()].filter((clip) => !clip.busy);
+    const data = clips.length > REMEMBERED ? {} : { clips, dirs: Object.fromEntries(this.dirs) };
+    if (JSON.stringify(data) === JSON.stringify(this.last.data)) return;
+    this.last.data = data;
+    this.last.save();
   }
 
   start() {
@@ -217,6 +245,7 @@ class Library extends EventEmitter {
     // The folders are known long before their files are read: the tree shows them at once.
     this.dirs = dirs;
 
+    await this.fromArchive(found).catch((error) => console.error('Cannot read the archive of the index:', error.message));
     const next = new Map();
     const limit = limiter(6);
     this.progress = { root: null, done: 0, total: found.size };
@@ -237,8 +266,57 @@ class Library extends EventEmitter {
     this.clips = next;
     this.dirs = dirs;
     this.progress = null;
+    this.remember();
     if ([...next.values()].some((clip) => clip.busy)) this.schedule(SETTLE_MS);
     this.emit('change');
+    // Last, once the files are shown: the archive takes a second or two to write.
+    if (roots.every((root) => dirs.has(root))) await this.compactIndex(found).catch((error) => console.error('Cannot archive the index:', error.message));
+  }
+
+  get archiveFile() {
+    return this.index.file && path.join(path.dirname(this.index.file), 'index-archive.json');
+  }
+
+  async readArchive() {
+    try {
+      return JSON.parse(await fs.promises.readFile(this.archiveFile, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return {};
+    }
+  }
+
+  /**
+   * The index is read whole at each start and written whole at each new file. Disks taken out of the
+   * library left hundreds of thousands of entries in it (90 MB): those go to an archive, read only when a
+   * disk comes back. Called when every folder of the library answered, so a disk unplugged loses nothing.
+   */
+  async compactIndex(found) {
+    if (!this.archiveFile) return;
+    const { data } = this.index;
+    const stale = Object.keys(data).filter((id) => !found.has(id));
+    if (stale.length < STALE_ENTRIES || stale.length < found.size) return;
+    const archive = await this.readArchive();
+    for (const id of stale) archive[id] = data[id];
+    // Written whole before anything leaves the index.
+    await fs.promises.writeFile(`${this.archiveFile}.tmp`, JSON.stringify(archive));
+    await fs.promises.rename(`${this.archiveFile}.tmp`, this.archiveFile);
+    for (const id of stale) delete data[id];
+    this.index.save();
+  }
+
+  /** Many files unknown at once: a disk came back, and the archive may know them already. */
+  async fromArchive(found) {
+    const missing = [...found.keys()].filter((id) => !this.index.data[id]);
+    if (missing.length < WORTH_ARCHIVE || !this.archiveFile || !fs.existsSync(this.archiveFile)) return;
+    const archive = await this.readArchive();
+    let taken = 0;
+    for (const id of missing) {
+      if (!archive[id]) continue;
+      this.index.data[id] = archive[id];
+      taken += 1;
+    }
+    if (taken) this.index.save();
   }
 
   /** One file of a scan, into `next`. */

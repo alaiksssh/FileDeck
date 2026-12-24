@@ -57,6 +57,7 @@ let log;
 let settings;
 let meta;
 let index;
+let last; // The library as the last scan left it (library.recall).
 let library;
 let derived;
 let organizer;
@@ -853,8 +854,10 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
     settings.save();
     meta = new Store(path.join(data, 'media.json'), {}, { backups: BACKUP_DAYS });
     index = new Store(path.join(data, 'index.json'));
+    last = new Store(path.join(data, 'library.json')); // The library of the last scan, shown until the next one ends.
 
-    library = new Library({ settings, meta, index, trashItem: trashWhenFree });
+    library = new Library({ settings, meta, index, trashItem: trashWhenFree, last });
+    library.recall();
     derived = new Derived(path.join(data, 'derived'), {
       // Windows reads the rotation of photos, which ffmpeg leaves aside.
       imageThumb: async (file, out, width) => {
@@ -987,7 +990,7 @@ if (!app.requestSingleInstanceLock() || startBlocked({ packaged: app.isPackaged,
     library?.stop();
     remote?.stop();
     killAll();
-    for (const store of [settings, meta, index]) store?.flush();
+    for (const store of [settings, meta, index, last]) store?.flush();
     log.write('INFO', 'Quit');
   });
 }
